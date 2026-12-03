@@ -2945,16 +2945,6 @@ func (a *App) menuToggleBlockComment() {
 	a.flash("Toggled block comment")
 }
 
-// menuRefreshTree forces an immediate sidebar reload. Currently unwired
-// from the menu — the 10s background poller covers the common case — but
-// the method is kept so re-adding the menu row (see menuItems) only
-// requires uncommenting one line.
-func (a *App) menuRefreshTree() {
-	a.closeMenu()
-	a.refreshTree()
-	a.flash("File tree refreshed")
-}
-
 // menuToggleSidebar shows or hides the file explorer panel. The editor and
 // tab bar reflow to fill the freed cells when the panel is hidden, and
 // snap back when it returns.
