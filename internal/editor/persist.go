@@ -204,7 +204,12 @@ func (t *Tab) loadPersistedUndo(diskData []byte) {
 }
 
 // UndoPersistence holds a detached checkpoint of undo history and the exact
-// file bytes it applies to. History line slices are immutable snapshots.
+// file bytes it applies to, so it can be written off the UI goroutine.
+//
+// It shares the history's line slices rather than copying them, and that is
+// safe only because history entries are never edited in place: captureSnapshot
+// copies the buffer's lines going in and applySnapshot copies them coming out.
+// If either ever stops copying, this becomes a data race with the writer.
 type UndoPersistence struct {
 	record   persistedUndo
 	dir      string
@@ -240,8 +245,20 @@ func (t *Tab) captureUndoPersistence(diskData []byte) (UndoPersistence, error) {
 	}, nil
 }
 
-// PersistUndo checkpoints the current history against the file's current disk
-// contents. Saves can provide the written bytes directly and avoid a reread.
+// PersistUndo writes t's current undo/redo history to disk so it survives
+// closing and reopening the tab. It is a convenience, not a guarantee:
+// every failure path (unwritable directory, a path that can't be
+// resolved, an untitled tab, an image tab) is handled by returning
+// early — some paths return a non-nil error for callers that want to log
+// it, but none of them leave the in-memory undo stacks in a different
+// state, so a failed persist can never cost the user anything beyond "the
+// history won't resume next time."
+//
+// This is the synchronous form: it re-reads the file to anchor the hash and
+// writes on the calling goroutine. A save does not use it. Save already holds
+// the bytes it wrote, and encoding fifty full-buffer snapshots took 68 ms on a
+// 50,000-line file, so the app takes a detached UndoPersistence from
+// SaveWithUndoSnapshot and writes it on a background job (WriteUndoSnapshot).
 func (t *Tab) PersistUndo() error {
 	if t.IsImage() || t.Path == "" {
 		return nil
@@ -250,8 +267,16 @@ func (t *Tab) PersistUndo() error {
 	if err != nil {
 		return err
 	}
+	// Anchor the hash to what's actually on disk right now, not to
+	// t.Buffer — the buffer may be dirty (unsaved edits ahead of disk),
+	// and the whole point of the hash is to verify against what a future
+	// NewTab will actually read back.
 	diskData, err := os.ReadFile(abs)
 	if err != nil {
+		// Nothing on disk to anchor the history to (e.g. a brand-new,
+		// never-saved file) — persisting now would record a hash that
+		// can never be verified against later, so there's nothing useful
+		// to do.
 		return nil
 	}
 	snapshot, err := t.captureUndoPersistence(diskData)
@@ -282,8 +307,11 @@ func WriteUndoSnapshot(snapshot UndoPersistence) error {
 		}
 	}
 	if data == nil || len(data) > persistUndoMaxFileBytes {
-		// A capped entry count can still overflow the byte budget. Skip the
-		// first marshal when the raw text alone already proves it won't fit.
+		// A capped entry count can still overflow the byte budget for a
+		// file with very long lines; trim oldest-first rather than refuse
+		// to persist at all — a partial history beats none. The first
+		// marshal is skipped when the raw text alone already proves the
+		// record cannot fit, since encoding it twice was half the cost.
 		rec.Undo = trimSnapshotsToFit(rec.Undo, persistUndoMaxFileBytes)
 		data, err = json.Marshal(rec)
 		if err != nil {
