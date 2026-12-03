@@ -98,9 +98,9 @@ func (g *ghostText) anchorFor(tab *editor.Tab) ghostAnchor {
 // ghostEligible reports whether tab can show ghost text at all. Image and
 // synthetic tabs have no editable text to complete; a selection means an insert
 // would REPLACE text the user can see, which is not what a suggestion after the
-// cursor promises; and with word wrap on, ScreenPos no longer maps one buffer
-// line to one row, so the overlay cannot be placed — and a suggestion Tab could
-// accept without it ever having been drawn would be an auto-apply in disguise.
+// cursor promises. Wrapped tabs stay ineligible because the preview shifts
+// the tail on one row. A suggestion Tab could accept without it ever having
+// been drawn would be an auto-apply in disguise.
 func ghostEligible(tab *editor.Tab) bool {
 	return tab != nil && tab.Buffer != nil && !tab.IsImage() && !tab.Synthetic &&
 		!tab.HasSelection() && !tab.Wrap
@@ -263,20 +263,23 @@ func (g *ghostText) draw(scr tcell.Screen, th theme.Theme, tab *editor.Tab, popu
 	x0, y, right := ex+cx, ey+cy, ex+ew
 
 	lines := strings.Split(g.text, "\n")
-	cells := ghostCells(lines[0], editor.LineVisualCol([]rune(tab.LineText(tab.Cursor.Line)), tab.Cursor.Col))
+	preview := lines[0]
 	if extra := len(lines) - 1; extra > 0 {
-		cells = append(cells, []rune(" +"+strconv.Itoa(extra)+" lines")...)
+		preview += " +" + strconv.Itoa(extra) + " lines"
 	}
 
 	type cell struct {
 		main  rune
 		comb  []rune
 		style tcell.Style
+		width int
 	}
 	tail := make([]cell, 0, right-x0)
-	for x := x0; x < right; x++ {
-		m, c, st, _ := scr.GetContent(x, y)
-		tail = append(tail, cell{m, c, st})
+	for x := x0; x < right; {
+		m, c, st, width := scr.GetContent(x, y)
+		width = max(1, width)
+		tail = append(tail, cell{m, c, st, width})
+		x += width
 	}
 	// Trailing blanks are not text; dropping them keeps a ghost at the end of a
 	// line from "shifting" the background fill and changes nothing visible.
@@ -285,44 +288,38 @@ func (g *ghostText) draw(scr tcell.Screen, th theme.Theme, tab *editor.Tab, popu
 	}
 
 	ghostStyle := tcell.StyleDefault.Background(th.BG).Foreground(th.Muted).Italic(true)
+	visual := editor.LineVisualCol([]rune(tab.LineText(tab.Cursor.Line)), tab.Cursor.Col)
 	x := x0
-	for _, r := range cells {
+	for _, r := range preview {
 		if x >= right {
 			return
 		}
-		scr.SetContent(x, y, r, nil, ghostStyle)
-		g.drawn = true
-		x++
+		width := editor.RuneVisualWidth(r, visual)
+		if paintGhostSpan(scr, x, y, right, r, nil, width, ghostStyle) {
+			g.drawn = true
+		}
+		visual += width
+		x += width
 	}
 	for _, c := range tail {
 		if x >= right {
 			return
 		}
-		scr.SetContent(x, y, c.main, c.comb, c.style)
-		x++
+		paintGhostSpan(scr, x, y, right, c.main, c.comb, c.width, c.style)
+		x += c.width
 	}
 }
 
-// ghostCells expands the first line of a suggestion into screen cells, turning
-// a tab into the spaces it would occupy at visual column startCol — the same
-// tab-stop arithmetic Render uses, so the ghost is as wide as the text it
-// becomes. Every other rune is one cell, exactly as the editor's own renderer
-// lays out buffer text (editor.RuneVisualWidth), so a combining or wide rune
-// previews the way it will look once inserted; TestGhostPreviewMatchesInsert
-// pins that equivalence.
-func ghostCells(line string, startCol int) []rune {
-	out := make([]rune, 0, len(line))
-	col := startCol
-	for _, r := range line {
-		w := editor.RuneVisualWidth(r, col)
-		if r == '\t' {
-			for i := 0; i < w; i++ {
-				out = append(out, ' ')
-			}
-		} else {
-			out = append(out, r)
-		}
-		col += w
+// paintGhostSpan preserves a glyph and its style when it fits. A clipped
+// glyph leaves styled blanks, and tabs expand from the suggestion text column.
+func paintGhostSpan(scr tcell.Screen, x, y, right int, r rune, comb []rune, width int, st tcell.Style) bool {
+	end := x + width
+	if r != '\t' && end <= right {
+		scr.SetContent(x, y, r, comb, st)
+		x++
 	}
-	return out
+	for ; x < min(end, right); x++ {
+		scr.SetContent(x, y, ' ', nil, st)
+	}
+	return r == '\t' || end <= right
 }

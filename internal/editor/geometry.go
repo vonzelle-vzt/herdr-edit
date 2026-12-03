@@ -45,6 +45,13 @@ func (t *Tab) ScreenPos(line, col, viewW, viewH int) (dx, dy int, visible bool) 
 	// rule): every overlay was one column left of the real text on every
 	// line, tabs or not.
 	contentStart := t.GutterWidth() + 1
+	if t.Wrap {
+		width := max(1, viewW-contentStart)
+		_, off := t.segmentOfCol(line, col, width)
+		dx = contentStart + off
+		dy = t.wrapVisualRows(t.ScrollY, t.ScrollSub, line, col, width)
+		return dx, dy, dx < viewW && dy >= 0 && dy < viewH
+	}
 	// col is a RUNE index; the screen is measured in CELLS, and a hard tab is
 	// not one cell. Treating them as interchangeable put every overlay a few
 	// columns to the left of the text it was describing on any tab-indented
@@ -53,16 +60,63 @@ func (t *Tab) ScreenPos(line, col, viewW, viewH int) (dx, dy int, visible bool) 
 	// instead of following it.
 	//
 	// This is the SAME arithmetic Render uses to place the cursor
-	// (LineVisualCol against ScrollX, offset from contentX), and it has to
+	// (the visual column against ScrollX, offset from contentX), and it has to
 	// stay that way: the cursor is the position users verify by eye, so
 	// anything that disagrees with it is wrong by definition.
 	runes := []rune(t.LineText(line))
-	dx = contentStart + (LineVisualCol(runes, col) - LineVisualCol(runes, t.ScrollX))
+	dx = contentStart + LineVisualCol(runes, col) - t.ScrollX
 	dy = line - t.ScrollY
 	if dx < contentStart || dx >= viewW {
 		return 0, 0, false
 	}
 	return dx, dy, true
+}
+
+// VisitVisibleSpans visits the clipped screen spans of a half-open rune range
+// on one buffer line. The walk shares the renderer's row breaks and tab stops.
+// An end-of-line position has one virtual cell when there is room for it.
+func (t *Tab) VisitVisibleSpans(line, start, end, viewW, viewH int, visit func(x, y, width int, r rune)) {
+	if line < t.ScrollY || line >= t.ScrollY+viewH {
+		return
+	}
+	left := t.GutterWidth() + 1
+	contentW := viewW - left
+	if contentW <= 0 {
+		return
+	}
+	walk := func(runes []rune, seg wrapSegment, last bool, row, scroll int) {
+		visual := 0
+		limit := seg.End
+		if last {
+			limit++
+		}
+		for col := seg.Start; col < min(end, limit); col++ {
+			x := left + visual - scroll
+			if x >= viewW {
+				break
+			}
+			r, width := ' ', 1
+			if col < len(runes) {
+				r = runes[col]
+				width = RuneVisualWidth(r, visual)
+			}
+			visual += width
+			from, to := max(left, x), min(viewW, x+width)
+			if col >= start && from < to {
+				visit(from, row, to-from, r)
+			}
+		}
+	}
+	if !t.Wrap {
+		runes := []rune(t.LineText(line))
+		walk(runes, wrapSegment{End: len(runes)}, true, line-t.ScrollY, t.ScrollX)
+		return
+	}
+	layout := t.wrappedLine(line, contentW)
+	firstRow := t.wrapVisualRows(t.ScrollY, t.ScrollSub, line, 0, contentW)
+	for i := max(0, -firstRow); i < len(layout.segments) && firstRow+i < viewH; i++ {
+		walk(layout.runes, layout.segments[i], i == len(layout.segments)-1, firstRow+i, 0)
+	}
 }
 
 // LineRuneLen is the length of a buffer line in runes, which is the unit

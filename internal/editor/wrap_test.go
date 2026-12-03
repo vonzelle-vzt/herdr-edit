@@ -84,6 +84,7 @@ func TestWrapColumnRoundTrip(t *testing.T) {
 		"the quick brown fox jumps over the lazy dog",
 		strings.Repeat("z", 40),
 		"short",
+		"a世界b x😀y\tz",
 		"",
 		"tabs\tand\tmore\ttabs\there\tto\tcheck\tstops",
 	}
@@ -192,16 +193,19 @@ func TestWrapScrollMovesByScreenRows(t *testing.T) {
 // segmenter that can emit a zero-width row never terminates.
 func TestWrapNeverLoops(t *testing.T) {
 	for _, contentW := range []int{1, 2, 3} {
-		tab := wrapTab("ab cd ef", strings.Repeat("x", 20), "\t\t\t")
+		tab := wrapTab("ab cd ef", strings.Repeat("x", 20), "\t\t\t", "a世界😀b")
 		for line := 0; line < tab.Buffer.LineCount(); line++ {
 			segs := tab.lineSegments(line, contentW)
 			if len(segs) == 0 {
 				t.Fatalf("w=%d line=%d: no segments", contentW, line)
 			}
 			for _, s := range segs {
-				if s.End < s.Start {
-					t.Fatalf("w=%d line=%d: inverted segment %+v", contentW, line, s)
+				if s.End <= s.Start {
+					t.Fatalf("w=%d line=%d: non-progressing segment %+v", contentW, line, s)
 				}
+			}
+			if line == 3 && contentW == 2 && len(segs) != 5 {
+				t.Fatalf("two-cell rows should keep each rune of a世界😀b on its own row: %+v", segs)
 			}
 		}
 	}

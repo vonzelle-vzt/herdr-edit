@@ -520,3 +520,57 @@ func TestDrawDiagnosticsAgreesWithScreenPos(t *testing.T) {
 		}
 	}
 }
+
+// TestWideDiagnosticSpan locates the rendered emoji before checking the underline.
+func TestWideDiagnosticSpan(t *testing.T) {
+	for _, wrap := range []bool{false, true} {
+		prefix := "a"
+		if wrap {
+			prefix = strings.Repeat("a", 16)
+		}
+		a, path := appWithFile(t, prefix+"😀z\n")
+		a.sidebarShown = false
+		a.width, a.height = 24, 10
+		a.screen.(tcell.SimulationScreen).SetSize(a.width, a.height)
+		a.activeTabPtr().Wrap = wrap
+		a.diagnostics = map[string][]lsp.Diagnostic{path: {
+			diag(0, len(prefix), len(prefix)+2, lsp.SeverityError, ""),
+		}}
+		a.draw()
+		a.screen.Show()
+		cells, w, _ := a.screen.(tcell.SimulationScreen).GetContents()
+		ex, ey, ew, eh := a.editorRect()
+		first, next := -1, -1
+		for y := ey; y < ey+eh; y++ {
+			for x := ex; x < ex+ew; x++ {
+				i := y*w + x
+				runes := cells[i].Runes
+				if len(runes) == 0 {
+					continue
+				}
+				switch runes[0] {
+				case '😀':
+					first = i
+				case 'z':
+					next = i
+				}
+			}
+		}
+		if first < 0 || next != first+2 {
+			t.Errorf("wrap=%t: emoji at %d, z at %d", wrap, first, next)
+		}
+		if wrap && first/w <= ey {
+			t.Error("expected the emoji to wrap to a continuation row")
+		}
+		for y := ey; y < ey+eh; y++ {
+			for x := ex; x < ex+ew; x++ {
+				i := y*w + x
+				_, _, st, _ := a.screen.GetContent(x, y)
+				_, _, attrs := st.Decompose()
+				if (attrs&tcell.AttrUnderline != 0) != (i == first || i == first+1) {
+					t.Errorf("wrap=%t: incorrect underline at (%d,%d)", wrap, x, y)
+				}
+			}
+		}
+	}
+}

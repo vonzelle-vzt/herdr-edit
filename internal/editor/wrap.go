@@ -118,6 +118,8 @@ func splitWrapSegments(runes []rune, contentW int) []wrapSegment {
 			end = lastSpace + 1
 		}
 		if end <= start {
+			// Give an oversized rune its own row. The renderer leaves a
+			// styled blank if a wide glyph cannot fit even on an empty row.
 			end = start + 1
 		}
 		segs = append(segs, wrapSegment{Start: start, End: end})
@@ -345,10 +347,8 @@ func (t *Tab) wrapRowAt(row, contentW int) (lineIdx, segIdx int, ok bool) {
 func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 	gw := gutterWidthFor(t.Buffer.LineCount())
 	contentX := x + gw + 1
-	contentW := w - gw - 1
-	if contentW < 1 {
-		contentW = 1
-	}
+	drawW := w - gw - 1
+	contentW := max(drawW, 1)
 	t.lastWrapContentW = contentW
 
 	if t.cursorMoved {
@@ -419,6 +419,9 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 			// A muted marker so a continuation row is visibly a continuation, not a new line.
 			scr.SetContent(x+gw-1, cy, '↪', nil, gutterStyle)
 		}
+		if drawW <= 0 {
+			continue
+		}
 
 		layout := t.wrappedLine(lineIdx, contentW)
 		seg := layout.segments[segIdx]
@@ -453,20 +456,10 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 				}
 			}
 
-			glyph := r
-			if r == '\t' {
-				glyph = ' '
-			}
-			for cell := 0; cell < width; cell++ {
-				sc := visual + cell
-				if sc >= contentW {
-					break
-				}
-				ch := glyph
-				if cell > 0 {
-					ch = ' '
-				}
-				scr.SetContent(contentX+sc, cy, ch, nil, st)
+			if width == 1 && r != '\t' {
+				scr.SetContent(contentX+visual, cy, r, nil, st)
+			} else {
+				drawRuneSpan(scr, contentX, cy, visual, drawW, r, width, st)
 			}
 			visual += width
 		}
@@ -475,7 +468,7 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 		// this is where the row's identity is already known.
 		if isCursorLine {
 			if cSeg, cOff := t.segmentOfCol(lineIdx, t.Cursor.Col, contentW); cSeg == segIdx {
-				if cOff <= contentW-1 {
+				if contentX+cOff < x+w {
 					cursorCX, cursorCY, cursorOn = contentX+cOff, cy, true
 				}
 			}

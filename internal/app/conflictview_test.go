@@ -693,3 +693,36 @@ func BenchmarkConflictTintWideLine(b *testing.B) {
 		a.drawConflictRegions()
 	}
 }
+
+// TestConflictTintWideClip checks the visible half of a clipped conflict glyph.
+func TestConflictTintWideClip(t *testing.T) {
+	a, _ := appWithFile(t, "a世界z\n")
+	tab := a.activeTabPtr()
+	tab.ScrollX = 2
+	ex, ey, ew, eh := a.editorRect()
+	tab.Render(a.screen, a.theme, ex, ey, ew, eh)
+	a.tintLine(tab, 0, a.theme.ConflictOurs, ex, ey, ew, eh)
+	a.screen.Show()
+	cells, w, _ := a.screen.(tcell.SimulationScreen).GetContents()
+	next := -1
+	for x := ex; x < ex+ew; x++ {
+		runes := cells[ey*w+x].Runes
+		if len(runes) > 0 && runes[0] == '界' {
+			next = x
+			break
+		}
+	}
+	if next < ex+1 {
+		t.Fatalf("following glyph was drawn at %d", next)
+	}
+	for x := next - 2; x <= next+3; x++ {
+		r, _, st, _ := a.screen.GetContent(x, ey)
+		_, bg, _ := st.Decompose()
+		if (bg == a.theme.ConflictOurs) != (x >= next-1 && x < next+3) {
+			t.Errorf("incorrect conflict tint at x=%d", x)
+		}
+		if x == next-1 && r != ' ' {
+			t.Errorf("clipped rune drew %q", r)
+		}
+	}
+}

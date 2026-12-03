@@ -37,7 +37,7 @@ const minHighlightSymbolRunes = 2
 // highlighting can never find something the find bar wouldn't.
 //
 // Returned Match.Line is relative to the visible window (0 == top), not the
-// tab's absolute buffer line; callers add top back before calling ScreenPos.
+// tab's absolute buffer line; callers add top back before painting spans.
 // Keeping it window-relative is what makes this cheap to call on every
 // redraw: the sub-buffer built here is only ever `height` lines long,
 // regardless of how large the real file is.
@@ -68,9 +68,9 @@ func (a *App) visibleOccurrences(tab *editor.Tab, sym string, top, height int) [
 // of the identifier under the cursor, leaving the syntax foreground colour
 // untouched — same discipline drawDiagnostics uses for its underline.
 //
-// Suppressed when: the tab is wrapped (ScreenPos's contract doesn't hold for
-// wrapped rows — see drawDiagnosticsInline for the identical guard), there's
-// an active selection or an open find query (both already own the highlight
+// Suppressed when: the tab is wrapped (the match cache is keyed by a window
+// of buffer lines), there's an active selection or an open find query
+// (both already own the highlight
 // background; a third tint on top would just be noise), the tab is synthetic
 // or an image (no real identifiers to highlight), or the symbol under the
 // cursor is shorter than minHighlightSymbolRunes.
@@ -82,7 +82,7 @@ func (a *App) drawDocumentHighlights() {
 	if tab.Wrap || tab.HasSelection() || tab.FindQuery != "" {
 		return
 	}
-	sym := a.symbolAtCursor()
+	sym := tab.WordAtCursor()
 	if len([]rune(sym)) < minHighlightSymbolRunes {
 		return
 	}
@@ -111,24 +111,15 @@ func (a *App) drawDocumentHighlights() {
 
 	for _, m := range a.docHighlightMatches {
 		line := tab.ScrollY + m.Line
-		for col := m.Col; col < m.Col+m.Width; col++ {
-			// 🔴 MUST go through ScreenPos, no exceptions. It is the only
-			// arithmetic in this fork that accounts for both the gutter and a
-			// hard tab occupying more than one screen cell (LineVisualCol) —
-			// the same computation Render itself uses to place the cursor.
-			// `dx = tab.GutterWidth() + col` is the historical bug this repo
-			// shipped: correct on unindented fixtures, wrong on every
-			// tab-indented line, which in a Go project is most of them.
-			dx, dy, ok := tab.ScreenPos(line, col, ew, eh)
-			if !ok {
-				continue
+		// Keep column math in the editor. The old gutter + rune-index
+		// calculation put highlights left of tab-indented text.
+		tab.VisitVisibleSpans(line, m.Col, m.Col+m.Width, ew, eh, func(dx, dy, width int, _ rune) {
+			for cell := 0; cell < width; cell++ {
+				sx, sy := ex+dx+cell, ey+dy
+				// Preserve the rendered glyph and the syntax foreground.
+				mainc, combc, existing, _ := a.screen.GetContent(sx, sy)
+				a.screen.SetContent(sx, sy, mainc, combc, existing.Background(a.theme.FindMatch))
 			}
-			sx, sy := ex+dx, ey+dy
-			// Repaint the existing cell's background only, so the syntax
-			// foreground colour underneath survives — same discipline
-			// drawDiagnostics uses for its underline.
-			mainc, combc, existing, _ := a.screen.GetContent(sx, sy)
-			a.screen.SetContent(sx, sy, mainc, combc, existing.Background(a.theme.FindMatch))
-		}
+		})
 	}
 }
