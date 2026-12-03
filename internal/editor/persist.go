@@ -203,20 +203,45 @@ func (t *Tab) loadPersistedUndo(diskData []byte) {
 	t.lastUndoGroup = undoGroupNone
 }
 
-// PersistUndo writes t's current undo/redo history to disk so it survives
-// closing and reopening the tab. It is a convenience, not a guarantee:
-// every failure path (unwritable directory, a path that can't be
-// resolved, an untitled tab, an image tab) is handled by returning
-// early — some paths return a non-nil error for callers that want to log
-// it, but none of them leave the in-memory undo stacks in a different
-// state, so a failed persist can never cost the user anything beyond "the
-// history won't resume next time."
-//
-// Save() calls this automatically after every successful write, since
-// that's the one moment the on-disk bytes and the undo stack are
-// guaranteed to agree. UI code that wants history to survive a tab closed
-// *without* saving (e.g. after only Undo-able, unsaved edits) should call
-// it explicitly on tab close.
+// UndoPersistence holds a detached checkpoint of undo history and the exact
+// file bytes it applies to. History line slices are immutable snapshots.
+type UndoPersistence struct {
+	record   persistedUndo
+	dir      string
+	diskData []byte
+}
+
+// Path returns the absolute file path for ordering writes, or empty if the
+// checkpoint could not be captured.
+func (s UndoPersistence) Path() string { return s.record.Path }
+
+// captureUndoPersistence copies the stack entries while sharing their
+// immutable line slices. The caller transfers ownership of diskData.
+func (t *Tab) captureUndoPersistence(diskData []byte) (UndoPersistence, error) {
+	abs, err := filepath.Abs(t.Path)
+	if err != nil {
+		return UndoPersistence{}, err
+	}
+	dir, err := persistUndoDir()
+	if err != nil {
+		return UndoPersistence{}, err
+	}
+	return UndoPersistence{
+		dir:      dir,
+		diskData: diskData,
+		record: persistedUndo{
+			Version:  persistUndoFormatVersion,
+			Path:     abs,
+			SavedAt:  time.Now(),
+			Undo:     toPersistedSnapshots(capForPersist(t.undoStack)),
+			Redo:     toPersistedSnapshots(capForPersist(t.redoStack)),
+			Original: fromSnapshot(t.undoOriginal),
+		},
+	}, nil
+}
+
+// PersistUndo checkpoints the current history against the file's current disk
+// contents. Saves can provide the written bytes directly and avoid a reread.
 func (t *Tab) PersistUndo() error {
 	if t.IsImage() || t.Path == "" {
 		return nil
@@ -225,49 +250,47 @@ func (t *Tab) PersistUndo() error {
 	if err != nil {
 		return err
 	}
-	// Anchor the hash to what's actually on disk right now, not to
-	// t.Buffer — the buffer may be dirty (unsaved edits ahead of disk),
-	// and the whole point of the hash is to verify against what a future
-	// NewTab will actually read back.
 	diskData, err := os.ReadFile(abs)
 	if err != nil {
-		// Nothing on disk to anchor the history to (e.g. a brand-new,
-		// never-saved file) — persisting now would record a hash that
-		// can never be verified against later, so there's nothing useful
-		// to do.
 		return nil
 	}
-	dir, err := persistUndoDir()
+	snapshot, err := t.captureUndoPersistence(diskData)
 	if err != nil {
 		return err
 	}
+	return WriteUndoSnapshot(snapshot)
+}
+
+// WriteUndoSnapshot hashes and writes a detached checkpoint without accessing
+// the live buffer or undo stacks. Callers serialize writes to the same path.
+func WriteUndoSnapshot(snapshot UndoPersistence) error {
+	if snapshot.Path() == "" {
+		return nil
+	}
+	dir := snapshot.dir
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	rec := persistedUndo{
-		Version:     persistUndoFormatVersion,
-		Path:        abs,
-		ContentHash: contentHash(diskData),
-		SavedAt:     time.Now(),
-		Undo:        toPersistedSnapshots(capForPersist(t.undoStack)),
-		Redo:        toPersistedSnapshots(capForPersist(t.redoStack)),
-		Original:    fromSnapshot(t.undoOriginal),
+	rec := snapshot.record
+	rec.ContentHash = contentHash(snapshot.diskData)
+	var data []byte
+	var err error
+	if !historyTextExceedsLimit(rec, persistUndoMaxFileBytes) {
+		data, err = json.Marshal(rec)
+		if err != nil {
+			return err
+		}
 	}
-	data, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	if len(data) > persistUndoMaxFileBytes {
-		// A capped entry count can still overflow the byte budget for a
-		// file with very long lines; trim oldest-first rather than refuse
-		// to persist at all — a partial history beats none.
+	if data == nil || len(data) > persistUndoMaxFileBytes {
+		// A capped entry count can still overflow the byte budget. Skip the
+		// first marshal when the raw text alone already proves it won't fit.
 		rec.Undo = trimSnapshotsToFit(rec.Undo, persistUndoMaxFileBytes)
 		data, err = json.Marshal(rec)
 		if err != nil {
 			return err
 		}
 	}
-	file := persistUndoFile(dir, abs)
+	file := persistUndoFile(dir, rec.Path)
 	tmp := file + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
@@ -280,6 +303,22 @@ func (t *Tab) PersistUndo() error {
 	// successful persist into a reported error.
 	prunePersistUndoDir(dir)
 	return nil
+}
+
+// historyTextExceedsLimit checks a lower bound on the encoded record size.
+// JSON quoting, escaping and metadata can only add to the raw text size.
+func historyTextExceedsLimit(rec persistedUndo, budget int) bool {
+	for _, stack := range [][]persistedSnapshot{rec.Undo, rec.Redo, {rec.Original}} {
+		for _, entry := range stack {
+			for _, line := range entry.Lines {
+				budget -= len(line)
+				if budget < 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // capForPersist returns the most recent persistUndoMaxEntries entries of

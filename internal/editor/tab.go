@@ -381,17 +381,28 @@ func (t *Tab) DisplayName() string {
 // file we just wrote was changed by someone else. Image tabs return an
 // error since the editor only knows how to read those, not re-encode them.
 func (t *Tab) Save() error {
+	snapshot, err := t.SaveWithUndoSnapshot()
+	if err == nil {
+		_ = WriteUndoSnapshot(snapshot)
+	}
+	return err
+}
+
+// SaveWithUndoSnapshot writes the buffer and captures the matching undo history.
+// The caller can checkpoint that history on a background job.
+func (t *Tab) SaveWithUndoSnapshot() (UndoPersistence, error) {
 	if t.IsImage() {
-		return fmt.Errorf("image tabs are read-only")
+		return UndoPersistence{}, fmt.Errorf("image tabs are read-only")
 	}
 	if t.Synthetic {
-		return fmt.Errorf("%s is a generated view and cannot be saved", t.Label)
+		return UndoPersistence{}, fmt.Errorf("%s is a generated view and cannot be saved", t.Label)
 	}
 	if t.Path == "" {
-		return fmt.Errorf("no path set for tab")
+		return UndoPersistence{}, fmt.Errorf("no path set for tab")
 	}
-	if err := os.WriteFile(t.Path, []byte(t.Buffer.String()), 0644); err != nil {
-		return err
+	data := []byte(t.Buffer.String())
+	if err := os.WriteFile(t.Path, data, 0644); err != nil {
+		return UndoPersistence{}, err
 	}
 	t.Dirty = false
 	t.DiskGone = false
@@ -402,13 +413,9 @@ func (t *Tab) Save() error {
 	// clearly a separate intent, so don't let it merge into whatever was
 	// in flight before the save.
 	t.breakUndoGroup()
-	// Best-effort checkpoint of the undo history to disk — see persist.go.
-	// A save is the moment the on-disk content and t.undoStack's history
-	// are guaranteed to agree, so it's the natural point to snapshot.
-	// Deliberately ignored: persistence is a convenience, never allowed to
-	// turn a successful Save into a reported failure.
-	_ = t.PersistUndo()
-	return nil
+	// A failed checkpoint must never turn a successful save into an error.
+	snapshot, _ := t.captureUndoPersistence(data)
+	return snapshot, nil
 }
 
 // Reload re-reads the file from disk into the buffer. Cursor and anchor

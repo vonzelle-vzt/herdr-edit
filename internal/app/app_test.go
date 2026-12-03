@@ -2849,6 +2849,7 @@ func TestRequestWakeDrawsOpenRequestInOneStep(t *testing.T) {
 		t.Fatal("requested file was absent from the flushed frame")
 	}
 }
+
 // BenchmarkDrawProject measures full-frame redraws with a populated sidebar
 // and an open Go file, including the event routing and screen flush for mouse motion.
 func BenchmarkDrawProject(b *testing.B) {
@@ -2938,4 +2939,67 @@ func benchmarkWideEditor(b *testing.B, source string) *App {
 	a.width, a.height = a.screen.Size()
 	a.draw()
 	return a
+}
+
+// BenchmarkSaveLargeBufferUI measures the event-loop work to save a large tab
+// with full undo history. Each save must still checkpoint its history.
+func BenchmarkSaveLargeBufferUI(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	path := filepath.Join(root, "large.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("value := compute(input)\n", 49_999)+"value := compute(input)"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	tab, err := editor.NewTab(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	tab.Cursor = editor.Position{Line: 25_000, Col: 5}
+	tab.Anchor = tab.Cursor
+	for range 50 {
+		tab.InsertString("x")
+	}
+	a := newTestApp(b, root)
+	a.tabs = []*editor.Tab{tab}
+	defer a.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		if !a.saveTabAt(0) {
+			b.Fatal(a.statusMsg)
+		}
+		b.StopTimer()
+		a.life.jobs.Wait()
+		b.StartTimer()
+	}
+	reopened, err := editor.NewTab(path)
+	if err != nil || !reopened.CanUndo() {
+		b.Fatalf("saved history could not be reopened: %v", err)
+	}
+}
+
+// TestSaveSucceedsWhenUndoCheckpointFails keeps the disk save independent of
+// an unavailable history directory.
+func TestSaveSucceedsWhenUndoCheckpointFails(t *testing.T) {
+	root := t.TempDir()
+	statePath := filepath.Join(root, "state")
+	if err := os.WriteFile(statePath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", statePath)
+	tab, err := editor.NewTab("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab.Path = filepath.Join(root, "new.txt")
+	tab.InsertString("saved text")
+	a := newTestApp(t, root)
+	a.tabs = []*editor.Tab{tab}
+	if !a.saveTabAt(0) {
+		t.Fatal(a.statusMsg)
+	}
+	a.Close()
+	data, err := os.ReadFile(tab.Path)
+	if err != nil || string(data) != "saved text" || tab.Dirty {
+		t.Fatalf("saved file = %q, error = %v, dirty = %t", data, err, tab.Dirty)
+	}
 }

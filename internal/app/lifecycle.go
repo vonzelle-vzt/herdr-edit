@@ -11,11 +11,11 @@
 // ticker, the auto-scroll ticker, three one-shot timers (LSP trailing-edge
 // sync, blame rest, completion debounce), the git refresh job, the blame
 // subprocess, and — only when switched on — the inline-suggestion debouncer
-// and its request. Most are harmless at process exit, but "the process is about to
+// and its request. It also tracks undo checkpoints. "The process is about to
 // exit" is not a contract a test, an embedder or a future in-process restart
 // can lean on. shutdownBackground makes the contract explicit: every timer is
-// stopped, every ticker is told to exit, and the two goroutines that wrap a
-// subprocess are waited for — with a bound, because a wedged `git` must never
+// stopped, every ticker is told to exit, and tracked jobs are waited for —
+// with a bound, because a wedged job must never
 // keep the editor from quitting.
 
 package app
@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/state"
 )
 
@@ -35,8 +36,8 @@ var registerEditor = state.RegisterEditor
 // beatEditor refreshes the registry entry; a seam for the same reason.
 var beatEditor = state.BeatEditor
 
-// jobDrainWait bounds how long shutdown waits for in-flight subprocess jobs
-// (the git refresh and a blame lookup). They finish in milliseconds in
+// jobDrainWait bounds how long shutdown waits for in-flight jobs
+// (git refresh, blame, and undo checkpoints). They finish in milliseconds in
 // practice; the bound exists for the day one does not.
 const jobDrainWait = 750 * time.Millisecond
 
@@ -47,9 +48,12 @@ type lifecycle struct {
 	unregister func()
 	// requestWatchStop ends the request-file watcher (requestwake.go).
 	requestWatchStop chan struct{}
-	// jobs counts the goroutines that wrap a subprocess, so shutdown can wait
+	// jobs counts background operations so shutdown can wait
 	// for them with a bound instead of abandoning them mid-flight.
-	jobs sync.WaitGroup
+	jobs        sync.WaitGroup
+	undoMu      sync.Mutex
+	undoRunning bool
+	undoPending map[string]editor.UndoPersistence
 }
 
 // beginLifecycle registers the editor with the liveness registry. A failure is
@@ -68,7 +72,7 @@ func (a *App) beginLifecycle() {
 	a.life.unregister = unreg
 }
 
-// trackJob registers one subprocess-wrapping goroutine and returns the func it
+// trackJob registers one background goroutine and returns the func it
 // must call when done. Call it on the UI goroutine, before the `go` statement,
 // so shutdown's Wait can never miss a job that is about to start.
 func (a *App) trackJob() func() {
@@ -121,4 +125,52 @@ func (a *App) shutdownBackground() {
 		unreg()
 	}
 	a.waitJobs(jobDrainWait)
+}
+
+// writeUndoSnapshot is a seam for testing save and shutdown ordering.
+var writeUndoSnapshot = editor.WriteUndoSnapshot
+
+// queueUndoSnapshot coalesces pending saves for a file and ensures a single
+// tracked writer finishes older checkpoints before writing newer ones.
+func (a *App) queueUndoSnapshot(snapshot editor.UndoPersistence) {
+	if snapshot.Path() == "" {
+		return
+	}
+	life := &a.life
+	life.undoMu.Lock()
+	defer life.undoMu.Unlock()
+	if life.undoPending == nil {
+		life.undoPending = make(map[string]editor.UndoPersistence)
+	}
+	life.undoPending[snapshot.Path()] = snapshot
+	if life.undoRunning {
+		return
+	}
+	life.undoRunning = true
+	done := a.trackJob()
+	write := writeUndoSnapshot
+	go func() {
+		defer done()
+		life.drainUndoSnapshots(write)
+	}()
+}
+
+// drainUndoSnapshots writes checkpoints without holding the queue lock during I/O.
+func (life *lifecycle) drainUndoSnapshots(write func(editor.UndoPersistence) error) {
+	for {
+		life.undoMu.Lock()
+		var next editor.UndoPersistence
+		for path, snapshot := range life.undoPending {
+			next = snapshot
+			delete(life.undoPending, path)
+			break
+		}
+		if next.Path() == "" {
+			life.undoRunning = false
+			life.undoMu.Unlock()
+			return
+		}
+		life.undoMu.Unlock()
+		_ = write(next)
+	}
 }

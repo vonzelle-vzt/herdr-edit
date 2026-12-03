@@ -2440,7 +2440,7 @@ func (a *App) saveTabAt(idx int) bool {
 		a.flash("Saving untitled tabs is not supported yet")
 		return false
 	}
-	if err := tab.Save(); err != nil {
+	if err := a.saveTabWithHistory(tab); err != nil {
 		a.flash(fmt.Sprintf("Save failed: %v", err))
 		return false
 	}
@@ -2458,6 +2458,15 @@ func (a *App) saveTabAt(idx int) bool {
 	// asynchronously via formatDoneEvent — see format.go.
 	a.runFormatOnSave(idx)
 	return true
+}
+
+// saveTabWithHistory saves the file and hands its undo checkpoint to the writer.
+func (a *App) saveTabWithHistory(tab *editor.Tab) error {
+	snapshot, err := tab.SaveWithUndoSnapshot()
+	if err == nil {
+		a.queueUndoSnapshot(snapshot)
+	}
+	return err
 }
 
 // saveAllDirty walks every open tab and saves each dirty one. Returns
@@ -2876,7 +2885,7 @@ func (a *App) menuSaveAndClose() {
 	if tab == nil || tab.Path == "" {
 		return
 	}
-	if err := tab.Save(); err != nil {
+	if err := a.saveTabWithHistory(tab); err != nil {
 		a.flash(fmt.Sprintf("Save failed: %v", err))
 		return
 	}
