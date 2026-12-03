@@ -956,8 +956,7 @@ func TestMenuSaveAndClose_NoTab(t *testing.T) {
 	a.menuSaveAndClose()
 }
 
-// TestMenuClickPaths covers menuSave/menuCopy/menuCut/menuPaste/menuClose
-// menuQuit and menuRefreshTree as one-liners.
+// TestMenuClickPaths exercises the save, clipboard, and quit wrappers.
 func TestMenuClickPaths(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "f.txt")
@@ -982,8 +981,6 @@ func TestMenuClickPaths(t *testing.T) {
 	a.menuCut()
 	a.menuOpen = true
 	a.menuPaste()
-	a.menuOpen = true
-	a.menuRefreshTree()
 
 	// Clean the tab before quitting; the dirty-quit path is exercised
 	// separately in dirty_modal_test.go.

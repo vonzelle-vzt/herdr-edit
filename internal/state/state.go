@@ -120,6 +120,7 @@ func (p *Publisher) Flush() {
 	p.flush()
 }
 
+// flush publishes the latest snapshot atomically so readers see complete cursor state.
 func (p *Publisher) flush() {
 	p.mu.Lock()
 	snap := p.latest

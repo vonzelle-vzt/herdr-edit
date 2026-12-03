@@ -169,7 +169,7 @@ embeds standalone Monaco with no LSP at all.
 | **A diff view** | `Esc o` opens the active file's diff as a real tab, and pressing it again flips the baseline between your branch's **merge-base** and **HEAD** — "what does this branch change" versus "what have I not committed", which are different questions and the first is the one you ask of an agent's work. Built as a *synthetic tab* rather than a new render mode: word wrap already taught this codebase what a second geometry path costs, so a tab whose buffer happens to hold diff text inherits scrolling, search, selection and mouse hit-testing for free, and refuses to save. |
 | **Rename and find-references** | `Esc y` renames a symbol project-wide; `Esc j` lists every use. Rename decodes **both** WorkspaceEdit wire shapes — servers send either `changes` or `documentChanges`, and handling one makes rename silently do nothing against half of them. Edits apply back-to-front per file, because changing text length at one position invalidates every position after it. |
 | **Bookmarks** | `Esc m` pins a `file:line`, `Esc '` cycles them. A 401-repo sweep of herdr's marketplace found **no plugin that bookmarks a place in the code** — the "harpoon" ports mark panes and workspaces, which is navigation between windows, not between lines. |
-| **The outline, fixes and signature help** | `Esc i` lists the file's symbols, `Esc l` offers code actions, and signature help folds into `Esc h` — it has no separate moment, since you want it while the cursor is inside a call, which is when you would reach for hover anyway. Both pickers reuse the command palette rather than adding a third list widget. Code actions that answer with a *command* rather than edits are dropped: running one needs `workspace/executeCommand`, and offering it would be a menu entry that silently does nothing. |
+| **The outline, fixes and signature help** | `Esc i` lists the file's symbols, `Esc l` offers code actions, and signature help folds into `Esc h` — it has no separate moment, since you want it while the cursor is inside a call, which is when you would reach for hover anyway. Both pickers reuse the command palette rather than adding a third list widget. Command-only code actions are marked `(unavailable)`. Choosing one explains that it requires `workspace/executeCommand`, which the editor does not implement. |
 | **Cursor selection on a diff** | `Esc e` on any row of a diff jumps to that line in the real file. Deleted lines map to where they were removed from. The arithmetic honours the fact that a `-` line exists only in the old file and must not advance the new-file counter — counting rows instead drifts by one per deletion, which is invisible on a small diff and wrong by dozens on a real one. |
 | **Search across the whole project** | `Esc F` (the shifted `Esc f`, as VS Code's Ctrl+Shift+F shifts Ctrl+F). Matching goes through the **find bar's own engine**, not ripgrep — rg never resolves under launchd's PATH so it would work in a terminal and vanish in a herdr pane; its `--column` is a 1-indexed *byte* offset where the buffer is rune-indexed and LSP counts UTF-16, three coordinate systems that agree on ASCII and diverge on the first emoji; and its Rust-regex dialect is not RE2, which would make "my pattern worked in the file but not the repo" unanswerable. A pattern that will not compile says so rather than reporting no results. |
 | **A problems list you can walk** | `Esc ;` lists every reported diagnostic; `Esc .` / `Esc ,` and **F8 / Shift+F8** step through them, wrapping. The header says *problems the language servers have reported*, not "problems in the workspace" — a server only publishes for documents it knows about, and a list that silently omits half a repo is experienced as broken. Traversal reads diagnostics live while the list tab is a snapshot: a list that reorders under the cursor while you read it is worse than a stale one. |
@@ -252,7 +252,21 @@ Everything here is also in the `≡` menu and the command palette, so no feature
 arriving through your terminal and your multiplexer.
 
 Deliberately unbound: `c` / `x` / `v`, because the terminal's own copy and paste already own that
-path; and rename / delete / revert, which are destructive enough to want the menu's confirm dialog.
+path. Rename, delete, and revert are available from the menu.
+
+| Menu action | What it does |
+| --- | --- |
+| Save & close tab | Saves the active file and closes its tab. |
+| Revert file | Restores the buffer to its state when opened or last reloaded. Undo recovers the previous buffer. |
+| Rename folder | Renames the active project subfolder. The row includes the folder name when available. |
+| Delete folder | Opens a confirmation to delete the active project subfolder. The row includes the folder name when available. |
+| Copy relative path | Copies the active file's path relative to the project root. |
+| Copy absolute path | Copies the active file's absolute path. |
+| Clear bookmarks | Removes all bookmarks. |
+| Language server status | Shows the status of configured language servers. |
+| Toggle breakpoint enabled | Enables or disables the breakpoint on the cursor line. |
+| Clear condition / log message | Removes the condition and log message from the breakpoint on the cursor line. |
+| Stop debugging | Stops the active debug session. |
 
 ### Inside the find bar
 
@@ -284,22 +298,14 @@ a drag pins your width, and double-clicking the splitter hands it back to auto-f
 
 ## What's new in this fork
 
-[FORK.md](FORK.md) explains *why* each addition exists. This is the ownership map — which code is
-new here and which came from upstream — measured from git history rather than estimated:
+[FORK.md](FORK.md) explains why the fork adds these features.
 
-| | lines | files |
-| --- | --- | --- |
-| **New in this fork** | 5,678 | 23 |
-| From upstream spice-edit | 26,599 | 64 |
+| Package | Responsibility |
+| --- | --- |
+| `internal/lsp` | LSP protocol types, stdio transport, server registry, and UTF-16 ↔ rune conversion. |
+| `internal/state` | File-based editor discovery, active cursor location, open requests, and debug sessions and queries. |
 
-Two packages exist only here, and they are the ones the headline rests on:
-
-| Package | Lines | What it is |
-| --- | --- | --- |
-| **`internal/lsp`** | 1,740 | The whole LSP client — protocol types, stdio transport, server registry, UTF-16 ↔ rune conversion. Hand-rolled on the standard library, no new dependencies. |
-| **`internal/state`** | 323 | The `active.json` contract: publishes `{file,line,col,root}` so companion tools can follow the cursor. Every herdr-extensions panel reads it. |
-
-And inside packages shared with upstream, these files are new:
+Selected fork additions inside packages shared with upstream:
 
 | Area | Files |
 | --- | --- |
@@ -311,7 +317,7 @@ And inside packages shared with upstream, these files are new:
 | `.gitignore`-aware file tree | `internal/filetree/gitignore.go` |
 | Gutter/screen mapping for the overlay | `internal/editor/geometry.go` |
 
-The remaining 82% — buffer, tab, renderer, event loop, modals, mouse handling, file operations,
+Everything else — buffer, tab, renderer, event loop, modals, mouse handling, file operations,
 finder, formatting, icons, theme — is upstream's, and stays credited as such. spice-edit is MIT and
 this fork keeps its copyright notice, which is both required and correct: inherited files keep their
 original headers, and files new here carry ours.
@@ -336,13 +342,18 @@ brew install vonzelle-vzt/herdr-edit/herdr-edit
 herdr-edit --version
 ```
 
+| Command | What it does |
+| --- | --- |
+| `herdr-edit --version` (`-v`, `-V`, `version`) | Prints the version. |
+| `herdr-edit --help` (`-h`, `help`) | Prints CLI help. |
+
 **From source** — Go 1.24+ (per `go.mod`), no CGO, no third-party build steps:
 
 ```sh
 git clone https://github.com/vonzelle-vzt/herdr-edit
 cd herdr-edit
 make build          # -> bin/herdr-edit
-make test           # go test -race ./...   (14 packages)
+make test           # go test -race ./...
 make install        # -> $GOPATH/bin
 ```
 
@@ -355,9 +366,6 @@ The binary is deliberately named `herdr-edit`, **not** `spiceedit`, so it can si
 upstream install without either shadowing the other. If you build from source *and* install via brew,
 note that whichever of `~/.local/bin` or `/opt/homebrew/bin` comes first on your `PATH` wins — and
 herdr-extensions resolves the editor with `which`, so it follows the same order you do.
-
-Verified against a real install: `brew fetch` checksum passes, `make build` produces a working
-8.9 MB binary, and `make test` is green across all 14 packages.
 
 ---
 
@@ -504,8 +512,8 @@ Everything that drives a running editor from outside goes through files in
 | `herdr-edit --debug start [FILE[:LINE]] [--config NAME]` | Starts debugging FILE. `--config` runs that launch.json configuration with no picker; a remote start **never** opens the TUI picker, because nobody may be looking at it. |
 | `herdr-edit --debug continue\|next\|stepIn\|stepOut\|pause\|stop` | Drives the session. |
 | `herdr-edit --debug toggle-breakpoint F:L`, `--debug test FILE::NODE` | Breakpoints, and one pytest node under debugpy. |
-| `herdr-edit --debug evaluate --expr E [--frame N] [--context hover\|watch\|repl]` | Evaluates in the paused session and prints JSON in the shape of [`docs/viz-schema-v1.json`](docs/viz-schema-v1.json). `watch`/`repl` can run code, so they need `--allow-side-effects`. |
-| `herdr-edit --debug frames` | The paused frames, as JSON. |
+| `herdr-edit --debug evaluate --expr E [--frame N] [--context hover\|watch\|repl] [--instance ID]` | Evaluates in the paused session and prints JSON in the shape of [`docs/viz-schema-v1.json`](docs/viz-schema-v1.json). `watch`/`repl` can run code, so they need `--allow-side-effects`. |
+| `herdr-edit --debug frames [--instance ID]` | Prints the paused frames as JSON. |
 | `herdr-edit --capabilities` | One JSON object: `capabilitiesSchema`, `version`, `verbs`, `openAt`, `startFile`, `startConfig`, `debugSessionSchema`, `vizSchema`, `liveEditors`. Side-effect free. Gate new consumer features on it, never on a version string. |
 
 **Exit codes.** `0` means the request was **queued** while a live editor that can claim it was
@@ -519,6 +527,9 @@ an `--open-at` is picked up by the next editor started in that project; a `--deb
 root (symlinks resolved on both sides), and that includes a `start` while a session is paused, so a
 start that names a FILE reaches only the editor whose project contains it. A `start` with **no** FILE
 reaches every running editor; consumers should always name the file.
+
+**Several debug sessions.** Use `--instance ID` with `evaluate` or `frames` to select an editor
+when more than one has a debug session.
 
 **Liveness.** Each running editor writes `editors/<pid>.json` (`{schema, pid, instance, root, version,
 startedAt, lastBeat}`, mode 0600) and refreshes `lastBeat` on the 10-second tick. An entry counts only
@@ -575,8 +586,8 @@ make test       # go test ./... with the race detector
 make coverage   # coverage.out + an HTML report
 ```
 
-The test suite covers 14 packages, and `internal/lsp/live_gopls_test.go` drives **every** LSP
-request against a **real** `gopls` — hover, definition, completion, references, rename,
+`make test` runs the suite across all Go packages. `internal/lsp/live_gopls_test.go` drives LSP
+requests against a **real** `gopls` — hover, definition, completion, references, rename,
 documentSymbol, signatureHelp and codeAction. That file exists because every other test here feeds
 hand-written JSON to a decoder, which proves the decoder handles the shape it was handed and
 nothing about whether a real server sends it. This fork shipped a "complete, tested" LSP feature
@@ -585,6 +596,8 @@ it. Install the server with `go install golang.org/x/tools/gopls@latest`; the fi
 absent, so a fresh clone stays green. Conventions (file headers, a `_test.go` beside every source file,
 `tcell.NewSimulationScreen` for drawing tests) are documented in [`CLAUDE.md`](CLAUDE.md) and
 inherited from upstream — please keep to them.
+
+Releasing touches three repositories; the steps are in [`docs/RELEASING.md`](docs/RELEASING.md).
 
 The Go module path stays `github.com/cloudmanic/spice-edit` on purpose: changing it would make every
 upstream merge a conflict for no benefit, since the repo and binary names are what users actually see.

@@ -193,7 +193,7 @@ func startDebugpySession(t *testing.T, ctx context.Context,
 	}
 	t.Cleanup(client.Stop)
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v (adapter stderr: %v)", err, client.LastStderr())
 	}
@@ -409,7 +409,7 @@ func TestLiveDebugpyDebugsAPytestTest(t *testing.T) {
 		t.Fatalf("starting debugpy with %s: %v", python, err)
 	}
 	t.Cleanup(client.Stop)
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v (adapter stderr: %v)", err, client.LastStderr())
 	}
@@ -476,7 +476,7 @@ func TestLiveDebugpyWithholdsTheLaunchResponse(t *testing.T) {
 	}
 	defer client.Stop()
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v (adapter stderr: %v)", err, client.LastStderr())
 	}

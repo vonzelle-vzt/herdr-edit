@@ -483,13 +483,6 @@ func (r *Registry) Available() []string {
 	return out
 }
 
-// Missing reports whether an adapter has already been found to be uninstalled.
-func (r *Registry) Missing(name string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.missing[name]
-}
-
 // Start spawns an adapter for a language.
 //
 // A missing binary is recorded and never retried. Anything after that — the

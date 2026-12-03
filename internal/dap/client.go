@@ -681,20 +681,7 @@ func (c *Client) Caps() Capabilities {
 	return c.caps
 }
 
-// Initialize performs the handshake and records the adapter's capabilities.
-//
-// Note what this does NOT do, unlike its LSP sibling: it does not treat its own
-// return as "the handshake is complete". The session is only configured once
-// `initialized` has arrived and configurationDone has been sent, and the caller
-// owns that sequence because only the caller knows what breakpoints to set in
-// the middle of it.
-func (c *Client) Initialize(ctx context.Context, adapterID string) (Capabilities, error) {
-	caps, _, err := c.InitializeForEval(ctx, adapterID)
-	return caps, err
-}
-
-// initializeArgsForClient is the capability declaration sent at initialize,
-// kept next to Initialize so the two cannot drift.
+// initializeArgsForClient is the capability declaration sent at initialize.
 func initializeArgsForClient(adapterID string) initializeArgs {
 	return initializeArgs{
 		ClientID:        "herdr-edit",

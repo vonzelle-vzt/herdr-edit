@@ -80,6 +80,7 @@ func gitMark(k filetree.GitChangeKind) rune {
 	return ' '
 }
 
+// gitMarkColor selects the theme color that distinguishes the change shown on the start page.
 func (a *App) gitMarkColor(k filetree.GitChangeKind) tcell.Color {
 	switch k {
 	case filetree.GitChangeAdded:

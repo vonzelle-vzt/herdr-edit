@@ -457,14 +457,14 @@ The tree **fits its content, and narrows before it hides**. Three helpers own
 this and nothing else may duplicate their arithmetic:
 
 - `autoSidebarWidth()` — what the tree *wants*: `Tree.FitWidth(autoSidebarPercentile)+1`
-  (`app.go:1140`; the +1 is the splitter column), floored at `defaultSidebarWidth` so a short-named
+  (the +1 is the splitter column), floored at `defaultSidebarWidth` so a short-named
   project still looks normal, and capped at `maxAutoSidebarNum/Den` (2/5) of the
   pane so a deep tree with long names cannot push the editor out. This is what
   makes the sidebar **grow** as well as shrink — it previously only ever clamped
   down from a fixed 30, so a 145-column pane still clipped `.pending-shots/`
   with 80 columns going spare.
 
-  `Tree.NaturalWidth()` counts only **expanded** rows, which is what keeps it
+  `Tree.FitWidth()` measures only rows in the **expanded** tree, which is what keeps it
   stable: independent of scroll position, so scrolling never resizes the
   sidebar. It shares `rowParts()` with `drawNodeRow` on purpose — the fit has to
   agree with what is painted, and a second copy of the indent/chevron arithmetic

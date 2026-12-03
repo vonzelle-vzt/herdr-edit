@@ -407,6 +407,7 @@ func (m *Manager) CodeAction(ctx context.Context, path string, rng Range, diags 
 	return c.CodeAction(ctx, URI(path), rng, diags)
 }
 
+// Stop prevents new server starts and waits for existing servers to shut down.
 func (m *Manager) Stop() {
 	m.mu.Lock()
 	clients := make([]*Client, 0, len(m.clients))

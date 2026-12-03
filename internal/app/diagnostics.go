@@ -35,6 +35,7 @@ type diagnosticsEvent struct {
 	diags []lsp.Diagnostic
 }
 
+// When reports when the diagnostics update was posted.
 func (e *diagnosticsEvent) When() time.Time { return e.when }
 
 // lspLogEvent surfaces a server complaint on the status line. A misconfigured
@@ -45,6 +46,7 @@ type lspLogEvent struct {
 	msg  string
 }
 
+// When reports when the server log message was posted.
 func (e *lspLogEvent) When() time.Time { return e.when }
 
 // startLSP brings up the language-server manager for this project.
@@ -115,6 +117,7 @@ func (a *App) lspDidOpen(path, text string) {
 	go a.lsp.DidOpen(context.Background(), path, text)
 }
 
+// lspDidChange keeps the server in sync with unsaved text when LSP is available.
 func (a *App) lspDidChange(path, text string) {
 	if a.lsp == nil || path == "" {
 		return
@@ -125,6 +128,7 @@ func (a *App) lspDidChange(path, text string) {
 	a.lsp.DidChange(path, text)
 }
 
+// lspDidSave lets the server react to a saved revision when LSP is available.
 func (a *App) lspDidSave(path, text string) {
 	if a.lsp == nil || path == "" {
 		return
@@ -132,6 +136,7 @@ func (a *App) lspDidSave(path, text string) {
 	a.lsp.DidSave(path, text)
 }
 
+// lspDidClose releases the server document and clears diagnostics for the closed tab.
 func (a *App) lspDidClose(path string) {
 	if a.lsp == nil || path == "" {
 		return

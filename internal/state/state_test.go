@@ -45,6 +45,7 @@ func newIn(t *testing.T) *Publisher {
 	return p
 }
 
+// TestPublishesOneBasedPosition pins the cursor coordinates expected by external readers.
 func TestPublishesOneBasedPosition(t *testing.T) {
 	p := newIn(t)
 	// 0-based in, 1-based out: consumers speak file:line:col, and doing the conversion anywhere
@@ -59,6 +60,7 @@ func TestPublishesOneBasedPosition(t *testing.T) {
 	}
 }
 
+// TestCoalescesBurstIntoOneWrite checks that a burst of cursor updates publishes the final position.
 func TestCoalescesBurstIntoOneWrite(t *testing.T) {
 	p := newIn(t)
 	// A held arrow key produces hundreds of these. If each wrote, a scroll would be hundreds of
@@ -72,6 +74,7 @@ func TestCoalescesBurstIntoOneWrite(t *testing.T) {
 	}
 }
 
+// TestNoWriteWhenNothingChanged guards against disk writes on redraws with the same cursor state.
 func TestNoWriteWhenNothingChanged(t *testing.T) {
 	p := newIn(t)
 	p.Set("/repo/a.go", 3, 4, "/repo")
@@ -99,6 +102,7 @@ func TestNoWriteWhenNothingChanged(t *testing.T) {
 	}
 }
 
+// TestEmptyFileWhenNoTabOpen checks that closing the last tab clears the published file path.
 func TestEmptyFileWhenNoTabOpen(t *testing.T) {
 	p := newIn(t)
 	p.Set("/repo/a.go", 1, 1, "/repo")
@@ -110,6 +114,7 @@ func TestEmptyFileWhenNoTabOpen(t *testing.T) {
 	}
 }
 
+// TestFlushBeatsTheDebounce checks that shutdown can publish a pending position synchronously.
 func TestFlushBeatsTheDebounce(t *testing.T) {
 	p := newIn(t)
 	p.Set("/repo/z.go", 9, 9, "/repo")
@@ -124,6 +129,7 @@ func TestFlushBeatsTheDebounce(t *testing.T) {
 	}
 }
 
+// TestNilPublisherIsSafe checks that callers can publish when no state directory is available.
 func TestNilPublisherIsSafe(t *testing.T) {
 	// NewPublisher returns nil when there is no usable state dir; callers must not have to branch.
 	var p *Publisher
@@ -131,6 +137,7 @@ func TestNilPublisherIsSafe(t *testing.T) {
 	p.Flush()
 }
 
+// TestReaderNeverSeesAPartialFile checks that concurrent readers always see complete snapshots.
 func TestReaderNeverSeesAPartialFile(t *testing.T) {
 	p := newIn(t)
 	done := make(chan struct{})
@@ -159,6 +166,7 @@ func TestReaderNeverSeesAPartialFile(t *testing.T) {
 	}
 }
 
+// TestDirHonoursXDG pins the state directory under the configured XDG state home.
 func TestDirHonoursXDG(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "/tmp/xdg")
 	if got, want := Dir(), filepath.Join("/tmp/xdg", "spiceedit"); got != want {

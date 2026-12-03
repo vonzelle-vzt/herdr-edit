@@ -517,6 +517,7 @@ func (t *Tree) fitWidthUncached(percentile int) int {
 	return need
 }
 
+// drawNodeRow paints a tree entry with the same row layout used to measure the sidebar.
 func drawNodeRow(scr tcell.Screen, th theme.Theme, x, y, w int, item flatNode, active bool, change GitChangeKind, withIcons bool) {
 	bg := th.SidebarBG
 

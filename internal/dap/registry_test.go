@@ -106,7 +106,7 @@ func TestMissingBinaryIsStickyAndTyped(t *testing.T) {
 		t.Fatalf("error %v is not a *NotInstalledError; the app cannot tell "+
 			"'install delve' apart from 'your code does not compile'", err)
 	}
-	if !r.Missing("ghost") {
+	if !r.missing["ghost"] {
 		t.Error("a missing binary was not recorded; every F5 would re-run LookPath")
 	}
 
@@ -157,7 +157,7 @@ func TestLaunchFailureIsNotSticky(t *testing.T) {
 		t.Errorf("a launch failure was reported as 'not installed': %v", err)
 	}
 	// 🔴 The assertion this test exists for.
-	if r.Missing("flaky") {
+	if r.missing["flaky"] {
 		t.Fatal("a LAUNCH failure was recorded as a missing binary — F5 is now dead " +
 			"for the rest of the session even after the user fixes their code")
 	}

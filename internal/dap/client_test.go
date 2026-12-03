@@ -292,7 +292,7 @@ func TestInitializedEventBeforeInitializeResponse(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 		defer cancel()
-		if _, err := c.Initialize(ctx, "go"); err != nil {
+		if _, _, err := c.InitializeForEval(ctx, "go"); err != nil {
 			seqErr <- err
 			return
 		}
@@ -390,7 +390,7 @@ func TestLaunchDoesNotBlockOnItsResponse(t *testing.T) {
 		f.respond(launchReq, struct{}{}) // only now
 	}()
 
-	if _, err := c.Initialize(ctx, "go"); err != nil {
+	if _, _, err := c.InitializeForEval(ctx, "go"); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	launchResp, err := c.Launch(map[string]interface{}{"mode": "debug"})
@@ -1452,7 +1452,7 @@ func TestJsDebugFallsBackToDisconnectWhenTerminateUnsupported(t *testing.T) {
 
 	caps := make(chan Capabilities, 1)
 	go func() {
-		got, err := c.Initialize(ctx, "pwa-node")
+		got, _, err := c.InitializeForEval(ctx, "pwa-node")
 		if err != nil {
 			t.Errorf("initialize: %v", err)
 		}

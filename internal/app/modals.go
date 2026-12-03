@@ -541,6 +541,7 @@ func (a *App) confirmInfoBodyRows() int {
 	return rows
 }
 
+// scrollConfirmInfo keeps an informational modal from scrolling past either end of its text.
 func (a *App) scrollConfirmInfo(delta int) {
 	if !a.confirmInfo {
 		return

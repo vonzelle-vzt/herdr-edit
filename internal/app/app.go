@@ -1562,6 +1562,7 @@ func (a *App) scrollMenu(delta int) {
 	}
 }
 
+// menuModalRect centers the action menu and limits its height to leave room for scrolling.
 func (a *App) menuModalRect() (x, y, w, h int) {
 	w = modalWidth
 	_, _, h = a.menuLayout()
@@ -2951,16 +2952,6 @@ func (a *App) menuToggleBlockComment() {
 		return
 	}
 	a.flash("Toggled block comment")
-}
-
-// menuRefreshTree forces an immediate sidebar reload. Currently unwired
-// from the menu — the 10s background poller covers the common case — but
-// the method is kept so re-adding the menu row (see menuItems) only
-// requires uncommenting one line.
-func (a *App) menuRefreshTree() {
-	a.closeMenu()
-	a.refreshTree()
-	a.flash("File tree refreshed")
 }
 
 // menuToggleSidebar shows or hides the file explorer panel. The editor and
