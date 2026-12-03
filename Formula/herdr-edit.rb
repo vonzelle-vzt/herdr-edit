@@ -5,21 +5,21 @@
 class HerdrEdit < Formula
   desc "Mouse-first terminal code editor with LSP diagnostics, for herdr"
   homepage "https://github.com/vonzelle-vzt/herdr-edit"
-  version "0.21.0"
+  version "0.21.1"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.0/herdr-edit_0.21.0_darwin_amd64.tar.gz"
-      sha256 "972e8f7ed2fc45adb6bad942c08eec5a1087c784d8ebed2a9a73daa15cc4254e"
+      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.1/herdr-edit_0.21.1_darwin_amd64.tar.gz"
+      sha256 "6a920a818dfceeb312a5d5fee1299d5ea562f64f816d02861f4918717cf7b219"
 
       define_method(:install) do
         bin.install "herdr-edit"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.0/herdr-edit_0.21.0_darwin_arm64.tar.gz"
-      sha256 "1ffffbe8840890c1f9ca7a2ed1f681c5a5eecdc4cd61e0818335d6766dbf480f"
+      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.1/herdr-edit_0.21.1_darwin_arm64.tar.gz"
+      sha256 "dcc83450862e86e589f0dd61fe3a7e4a369d351289f71b63fe4a36639dfa2e62"
 
       define_method(:install) do
         bin.install "herdr-edit"
@@ -29,15 +29,15 @@ class HerdrEdit < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.0/herdr-edit_0.21.0_linux_amd64.tar.gz"
-      sha256 "e0f5d4e6b6e35ba8e59b2ca9d4ecaccd91c804027a89419569e7598869895d3a"
+      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.1/herdr-edit_0.21.1_linux_amd64.tar.gz"
+      sha256 "539acc224513fb5eeb3cfd4bef9bbf3558f906ade610f2f878e21eb4460d93bd"
       define_method(:install) do
         bin.install "herdr-edit"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.0/herdr-edit_0.21.0_linux_arm64.tar.gz"
-      sha256 "a67f0b9809eb7bf594421cd0381e628c8e04e717412d7a0d519f3695feec4448"
+      url "https://github.com/vonzelle-vzt/herdr-edit/releases/download/v0.21.1/herdr-edit_0.21.1_linux_arm64.tar.gz"
+      sha256 "27049cc2399a7634696f0976ede9b13d9f11a6cfd42f7056e814bc5cbc28f25a"
       define_method(:install) do
         bin.install "herdr-edit"
       end
