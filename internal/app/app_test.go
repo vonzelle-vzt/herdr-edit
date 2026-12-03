@@ -28,6 +28,7 @@ import (
 	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/filetree"
 	"github.com/cloudmanic/spice-edit/internal/icons"
+	"github.com/cloudmanic/spice-edit/internal/lsp"
 	"github.com/cloudmanic/spice-edit/internal/state"
 	"github.com/cloudmanic/spice-edit/internal/theme"
 )
@@ -35,7 +36,7 @@ import (
 // newTestApp builds a fully-wired App against a tcell.SimulationScreen. It
 // mirrors what New() does, but skips the background tree-refresh goroutine
 // because we don't want a ticker firing while tests run.
-func newTestApp(t *testing.T, root string) *App {
+func newTestApp(t testing.TB, root string) *App {
 	t.Helper()
 	scr := tcell.NewSimulationScreen("UTF-8")
 	if err := scr.Init(); err != nil {
@@ -2847,4 +2848,94 @@ func TestRequestWakeDrawsOpenRequestInOneStep(t *testing.T) {
 	if !strings.Contains(frame.String(), content) {
 		t.Fatal("requested file was absent from the flushed frame")
 	}
+}
+// BenchmarkDrawProject measures full-frame redraws with a populated sidebar
+// and an open Go file, including the event routing and screen flush for mouse motion.
+func BenchmarkDrawProject(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", b.TempDir())
+	path := filepath.Join(root, "main.go")
+	source := "package main\n" + strings.Repeat("// A line in the project source file.\n", 1998) + "func main() {}"
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 499 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("file%04d.go", i)), nil, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, name := range []string{"Draw", "MouseMotion"} {
+		b.Run(name, func(b *testing.B) {
+			a := newTestApp(b, root)
+			a.openFile(path)
+			if a.activeTabPtr() == nil {
+				b.Fatal("project file did not open")
+			}
+			a.lsp = lsp.NewManager(root)
+			a.draw()
+			a.screen.Show()
+			b.ReportAllocs()
+			if name == "Draw" {
+				for b.Loop() {
+					a.draw()
+				}
+				return
+			}
+			events := [2]tcell.Event{
+				tcell.NewEventMouse(70, 15, tcell.ButtonNone, tcell.ModNone),
+				tcell.NewEventMouse(71, 15, tcell.ButtonNone, tcell.ModNone),
+			}
+			a.active = state.NewPublisher()
+			a.debugPub = state.NewDebugPublisher()
+			b.Cleanup(a.active.Flush)
+			b.Cleanup(a.debugPub.Close)
+			a.publishActive()
+			a.active.Flush()
+			a.publishDebug()
+			a.debugPub.Flush()
+			i := 0
+			for b.Loop() {
+				a.handleEvent(events[i])
+				a.draw()
+				a.syncBreakpoints()
+				a.publishActive()
+				a.publishDebug()
+				a.consumeOpenRequest()
+				a.consumeDebugRequest()
+				a.maybeSyncLSP()
+				a.screen.Show()
+				i ^= 1
+			}
+		})
+	}
+}
+
+// BenchmarkSidebarWidthExpandedTree measures the recurring auto-width lookup on a large expanded tree.
+func BenchmarkSidebarWidthExpandedTree(b *testing.B) {
+	a := newTestApp(b, b.TempDir())
+	root := a.tree.Root
+	for dir := range 20 {
+		name := fmt.Sprintf("project-package-%02d", dir)
+		folder := &filetree.Node{Name: name, Path: filepath.Join(root.Path, name), IsDir: true, Expanded: true, Loaded: true}
+		for file := range 99 {
+			name := fmt.Sprintf("source-file-%03d.go", file)
+			folder.Children = append(folder.Children, &filetree.Node{Name: name, Path: filepath.Join(folder.Path, name)})
+		}
+		root.Children = append(root.Children, folder)
+	}
+	_ = a.sidebarW()
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = a.sidebarW()
+	}
+}
+
+// benchmarkWideEditor prepares a rendered overlay fixture with room for all 200 columns.
+func benchmarkWideEditor(b *testing.B, source string) *App {
+	b.Helper()
+	a, _ := appWithFile(b, source)
+	a.screen.(tcell.SimulationScreen).SetSize(240, 40)
+	a.width, a.height = a.screen.Size()
+	a.draw()
+	return a
 }

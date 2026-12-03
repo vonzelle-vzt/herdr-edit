@@ -1729,3 +1729,117 @@ func BenchmarkRenderWithManyFindMatches(b *testing.B) {
 		tab.Render(scr, th, 0, 0, 120, 40)
 	}
 }
+
+// benchmarkLongLineSizes keeps render and highlighting fixtures comparable.
+var benchmarkLongLineSizes = []struct {
+	name string
+	size int
+}{
+	{"10KiB", 10 << 10},
+	{"1MiB", 1 << 20},
+	{"5MiB", 5 << 20},
+}
+
+// benchmarkLongLineTab builds one JS line with dense tokens and no whitespace.
+func benchmarkLongLineTab(size int) *Tab {
+	const statement = "a.push(b[c+1]||d(e.f));"
+	const prefix = "const a=[];"
+	body := size - len(prefix)
+	line := prefix + strings.Repeat(statement, body/len(statement)) + strings.Repeat(";", body%len(statement))
+	tab, _ := NewTab("")
+	tab.Path = "bundle.min.js"
+	tab.Buffer = NewBuffer(line)
+	return tab
+}
+
+// benchmarkLongLineRender isolates steady-state repaint with syntax styles warm.
+func benchmarkLongLineRender(b *testing.B, wrap bool) {
+	for _, size := range benchmarkLongLineSizes {
+		b.Run(size.name, func(b *testing.B) {
+			scr := tcell.NewSimulationScreen("UTF-8")
+			if err := scr.Init(); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(scr.Fini)
+			scr.SetSize(120, 40)
+
+			tab := benchmarkLongLineTab(size.size)
+			tab.Wrap = wrap
+			th := theme.Default()
+			tab.refreshStyles(40, th)
+			b.ReportAllocs()
+			for b.Loop() {
+				tab.Render(scr, th, 0, 0, 120, 40)
+			}
+		})
+	}
+}
+
+// BenchmarkRenderLongLine measures repainting an unwrapped minified file during redraws.
+func BenchmarkRenderLongLine(b *testing.B) {
+	benchmarkLongLineRender(b, false)
+}
+
+// benchmarkLargeEditTab places the cursor in the middle of a 50,000-line file.
+func benchmarkLargeEditTab(path string) *Tab {
+	const line = "value := compute(input)"
+	tab, _ := NewTab("")
+	tab.Path = path
+	tab.Buffer = NewBuffer(strings.Repeat(line+"\n", 49_999) + line)
+	tab.Cursor = Position{Line: 25_000, Col: 5}
+	tab.Anchor = tab.Cursor
+	tab.initUndo()
+	return tab
+}
+
+// BenchmarkEditLargeBuffer measures one independent keystroke and its undo
+// capture in a large file. Undo between samples restores identical input.
+func BenchmarkEditLargeBuffer(b *testing.B) {
+	for _, edit := range []struct {
+		name  string
+		apply func(*Tab)
+	}{
+		{"InsertRune", func(tab *Tab) { tab.InsertRune('x') }},
+		{"Backspace", (*Tab).Backspace},
+		{"Enter", func(tab *Tab) { tab.InsertString("\n") }},
+	} {
+		b.Run(edit.name, func(b *testing.B) {
+			tab := benchmarkLargeEditTab("large.go")
+			b.ReportAllocs()
+			for b.Loop() {
+				edit.apply(tab)
+				b.StopTimer()
+				if !tab.Undo() {
+					b.Fatal("edit failed to produce an undo snapshot")
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+// BenchmarkSaveLargeBuffer measures saving the file and checkpointing a deep undo history.
+func BenchmarkSaveLargeBuffer(b *testing.B) {
+	dir := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	tab := benchmarkLargeEditTab(filepath.Join(dir, "large.go"))
+	for range 50 {
+		tab.InsertString("x")
+	}
+	if len(tab.undoStack) != 50 {
+		b.Fatalf("got %d undo snapshots, want 50", len(tab.undoStack))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := tab.Save(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	undoDir, err := persistUndoDir()
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := os.Stat(persistUndoFile(undoDir, tab.Path)); err != nil {
+		b.Fatalf("save did not persist undo history: %v", err)
+	}
+}

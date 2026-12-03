@@ -364,3 +364,8 @@ func TestBreakpointGutterDrawsWhenWrapped(t *testing.T) {
 		t.Fatalf("wrapped gutter col 0 on the marked line = %q, want the breakpoint glyph '●'", got)
 	}
 }
+
+// BenchmarkRenderWrappedLongLine measures soft-wrap repaint cost for minified files.
+func BenchmarkRenderWrappedLongLine(b *testing.B) {
+	benchmarkLongLineRender(b, true)
+}
