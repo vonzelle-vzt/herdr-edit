@@ -114,7 +114,18 @@ func (a *App) lspDidOpen(path, text string) {
 	if a.lsp == nil || path == "" {
 		return
 	}
-	go a.lsp.DidOpen(context.Background(), path, text)
+	if start := a.lsp.PrepareDidOpen(path, text); start != nil {
+		screen := a.screen
+		done := a.trackJob()
+		go func() {
+			defer done()
+			if start(context.Background()) && screen != nil {
+				// Edits made during initialization are still pending. Wake the
+				// loop so it can sync even when the user has stopped typing.
+				_ = screen.PostEvent(tcell.NewEventInterrupt(nil))
+			}
+		}()
+	}
 }
 
 // lspDidChange keeps the server in sync with unsaved text when LSP is available.
@@ -130,8 +141,18 @@ func (a *App) lspDidChange(path, text string) {
 
 // lspDidSave lets the server react to a saved revision when LSP is available.
 func (a *App) lspDidSave(path, text string) {
-	if a.lsp == nil || path == "" {
+	if a.lsp == nil || path == "" || !a.lsp.CanSync(path) {
 		return
+	}
+	// Saves can land inside the change throttle. Queue the saved revision
+	// first so the server sees it even when this tab is immediately closed.
+	for _, tab := range a.tabs {
+		if tab.Path == path {
+			if a.lspChangePending(tab) {
+				a.syncLSPText(tab, text)
+			}
+			break
+		}
 	}
 	a.lsp.DidSave(path, text)
 }
@@ -142,6 +163,7 @@ func (a *App) lspDidClose(path string) {
 		return
 	}
 	a.lsp.DidClose(path)
+	delete(a.lspSentVersion, path)
 	delete(a.diagnostics, path)
 }
 
@@ -166,27 +188,17 @@ func (a *App) maybeSyncLSP() {
 	if a.lsp == nil {
 		return
 	}
+	tab := a.activeTabPtr()
+	if tab == nil || tab.Path == "" || tab.IsImage() || !a.lspChangePending(tab) || !a.lsp.CanSync(tab.Path) {
+		return
+	}
 	now := time.Now()
 	if since := now.Sub(a.lspSyncedAt); since < lspSyncInterval {
-		if a.lspChangePending() {
-			a.scheduleLSPWake(lspSyncInterval - since)
-		}
+		a.scheduleLSPWake(lspSyncInterval - since)
 		return
 	}
 	a.lspSyncedAt = now
-
-	tab := a.activeTabPtr()
-	if tab == nil || tab.Path == "" || tab.IsImage() {
-		return
-	}
-	if !a.lspChangePending() {
-		return
-	}
-	if a.lspSentVersion == nil {
-		a.lspSentVersion = make(map[string]uint64)
-	}
-	a.lspSentVersion[tab.Path] = tab.Buffer.Version()
-	a.lspDidChange(tab.Path, tab.Buffer.String())
+	a.syncLSPText(tab, tab.Buffer.String())
 }
 
 // diagnosticsFor returns the diagnostics for a tab, newest publish wins.

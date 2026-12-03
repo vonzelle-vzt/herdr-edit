@@ -8,7 +8,10 @@
 package app
 
 import (
+	"context"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,12 +40,22 @@ func recordLSPChanges(t *testing.T) *syncRecorder {
 	return r
 }
 
-// lspSyncApp is an app with one open file and a (never-started) LSP manager,
-// which is all maybeSyncLSP needs to run its logic.
+// lspSyncApp opens a file against a fake running server so the sync loop can
+// exercise the same availability gate as the editor.
 func lspSyncApp(t *testing.T) (*App, *editor.Tab) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake server script assumes a POSIX shell")
+	}
 	a, path := appWithFile(t, "package main\n")
-	a.lsp = lsp.NewManager(filepath.Dir(path))
+	root := filepath.Dir(path)
+	writeFakeGopls(t, root, fakeLSPServer)
+	a.lsp = lsp.NewManager(root)
+	t.Cleanup(a.lsp.Stop)
+	a.lsp.DidOpen(context.Background(), path, a.activeTabPtr().Buffer.String())
+	if !a.lsp.CanSync(path) {
+		t.Fatal("fake server did not open the document")
+	}
 	return a, a.activeTabPtr()
 }
 
@@ -176,5 +189,78 @@ func TestLSPWakeEventDisarmsTheTimerMarker(t *testing.T) {
 	a.handleEvent(&lspWakeEvent{when: time.Now()})
 	if a.lspWakeArmed {
 		t.Fatal("wake event left the marker armed")
+	}
+}
+
+// TestMaybeSyncLSPSkipsTextWithoutServer checks that an unavailable language
+// server never reaches the observer, which sees the full serialized buffer.
+func TestMaybeSyncLSPSkipsTextWithoutServer(t *testing.T) {
+	a, path := appWithFile(t, "package main\n")
+	a.lsp = lsp.NewManager(filepath.Dir(path))
+	tab := a.activeTabPtr()
+	rec := recordLSPChanges(t)
+	tab.Buffer.InsertString(editor.Position{}, "unsent edit\n")
+
+	a.maybeSyncLSP()
+
+	if len(rec.texts) != 0 {
+		t.Fatal("serialized a change with no running language server")
+	}
+	if _, ok := a.lspSentVersion[tab.Path]; ok {
+		t.Fatal("marked an unsent edit as synced")
+	}
+}
+
+// TestLSPStartupWakesForEditsMadeDuringInitialize exercises the late-start
+// path with no further editor input once the server becomes available.
+func TestLSPStartupWakesForEditsMadeDuringInitialize(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake server script assumes a POSIX shell")
+	}
+	a, path := appWithFile(t, "package main\n")
+	root := filepath.Dir(path)
+	gate := filepath.Join(root, "start-server")
+	t.Setenv("HERDR_TEST_LSP_START_GATE", gate)
+	writeFakeGopls(t, root, `#!/bin/sh
+while [ ! -e "$HERDR_TEST_LSP_START_GATE" ]; do sleep 0.02; done
+`+fakeLSPServer)
+	a.lsp = lsp.NewManager(root)
+	t.Cleanup(a.lsp.Stop)
+	rec := recordLSPChanges(t)
+	tab := a.activeTabPtr()
+	a.lspDidOpen(path, tab.Buffer.String())
+	tab.Buffer.InsertString(editor.Position{}, "// typed during initialize\n")
+	a.maybeSyncLSP()
+	if len(rec.texts) != 0 {
+		t.Fatal("synced before the server was initialized")
+	}
+
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Poll event delivery without manufacturing input or calling maybeSyncLSP
+	// until the server start itself has woken the loop.
+	evs := make(chan tcell.Event, 1)
+	go func() {
+		for {
+			ev := a.screen.PollEvent()
+			if _, ok := ev.(*tcell.EventInterrupt); ok || ev == nil {
+				evs <- ev
+				return
+			}
+		}
+	}()
+	select {
+	case ev := <-evs:
+		if ev == nil {
+			t.Fatal("screen stopped before the server woke the editor")
+		}
+		a.handleEvent(ev)
+		a.maybeSyncLSP()
+	case <-time.After(4 * time.Second):
+		t.Fatal("server startup did not wake the editor")
+	}
+	if len(rec.texts) != 1 || rec.texts[0] != tab.Buffer.String() {
+		t.Fatalf("startup synced %q, want latest text %q", rec.texts, tab.Buffer.String())
 	}
 }

@@ -9,6 +9,7 @@ package lsp
 
 import (
 	"bufio"
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,9 +40,21 @@ type Client struct {
 	readDone chan struct{} // closed when readLoop returns
 	nextID   int
 	pending  map[int]chan rpcResponse
-	docs     map[string]int // uri -> version, so didChange is never sent out of order
+	docs     map[string]int // open URI -> last assigned version
 	closed   bool
 	initDone bool
+
+	// The writer owns stdin for document notifications. mu protects their
+	// queue and versions together, and is always released before I/O.
+	docVersion  int
+	docQueue    list.List
+	docChanges  map[string]*list.Element
+	lastDoc     *documentNotification
+	docWake     chan struct{}
+	docStop     chan struct{}
+	writeDone   chan struct{}
+	stopDone    chan struct{}
+	queueFailed bool
 
 	// OnDiagnostics is called from a background goroutine whenever the server
 	// publishes. The app must not touch UI state here — it should post a tcell
@@ -130,12 +143,18 @@ func StartWith(ctx context.Context, name string, argv []string, rootURI string, 
 		pending: make(map[int]chan rpcResponse),
 		docs:    make(map[string]int),
 
-		readDone: make(chan struct{}),
+		readDone:   make(chan struct{}),
+		docChanges: make(map[string]*list.Element),
+		docWake:    make(chan struct{}, 1),
+		docStop:    make(chan struct{}),
+		writeDone:  make(chan struct{}),
+		stopDone:   make(chan struct{}),
 
 		OnDiagnostics: h.OnDiagnostics,
 		OnLog:         h.OnLog,
 	}
 
+	go c.writeDocuments()
 	go c.readLoop()
 	go c.drainStderr(stderr)
 
@@ -145,6 +164,21 @@ func StartWith(ctx context.Context, name string, argv []string, rootURI string, 
 	}
 	return c, nil
 }
+
+// documentNotification holds an unencoded frame and signals requests when it
+// has been written.
+type documentNotification struct {
+	uri    string
+	method string
+	params interface{}
+	done   chan struct{}
+}
+
+// A server can stall across arbitrarily many saves, closes and reopens. Those
+// are ordering barriers, so cap the whole backlog as well as coalescing edits
+// between barriers. At the cap, disconnect instead of dropping part of the
+// document history and leaving a server with incorrect state.
+const maxDocumentNotifications = 128
 
 // Name is the server's configured name, used in status messages.
 func (c *Client) Name() string { return c.name }
@@ -254,17 +288,22 @@ func (c *Client) Stop() {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		<-c.stopDone
 		return
 	}
 	c.closed = true
+	close(c.docStop)
 	c.mu.Unlock()
+	defer close(c.stopDone)
 
 	// shutdown/exit run on their own goroutine because write blocks while a
 	// wedged server's stdin pipe is full, and ctx only bounds the wait for the
-	// reply, not the write. Closing stdin below is what releases a stuck write.
+	// reply, not the write. Killing the server and closing stdin releases a
+	// stuck write, even if a descendant inherited the read end of the pipe.
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
+		<-c.writeDone // drain queued document notifications before graceful shutdown
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_, _ = c.call(ctx, "shutdown", nil)
@@ -273,6 +312,8 @@ func (c *Client) Stop() {
 	select {
 	case <-sent:
 	case <-time.After(stopShutdownWait):
+		_ = c.cmd.Process.Kill()
+		_ = c.stdin.Close()
 	}
 
 	done := make(chan struct{})
@@ -283,6 +324,9 @@ func (c *Client) Stop() {
 		_ = c.cmd.Process.Kill()
 	}
 	_ = c.stdin.Close()
+	<-done
+	<-c.writeDone
+	<-sent
 
 	// readLoop ends when the process's stdout closes; give it a moment so Stop
 	// returning means the client's goroutines are gone, but never wait forever.
@@ -297,32 +341,32 @@ func (c *Client) Stop() {
 // flow.
 func (c *Client) DidOpen(uri, languageID, text string) error {
 	c.mu.Lock()
-	c.docs[uri] = 1
-	c.mu.Unlock()
-	return c.notify("textDocument/didOpen", didOpenParams{
-		TextDocument: textDocumentItem{URI: uri, LanguageID: languageID, Version: 1, Text: text},
+	defer c.mu.Unlock()
+	delete(c.docChanges, uri)
+	c.docVersion++
+	c.docs[uri] = c.docVersion
+	return c.queueDocument(uri, "textDocument/didOpen", didOpenParams{
+		TextDocument: textDocumentItem{URI: uri, LanguageID: languageID, Version: c.docVersion, Text: text},
 	})
 }
 
-// DidChange sends the full new text of a document.
+// DidChange queues the full new text of a document.
 //
 // Version numbers are monotonic per document and assigned here rather than by
-// the caller, because a caller that reuses or skips one makes the server
-// discard the edit — and the symptom is stale squiggles, which reads as "the
-// LSP is broken" rather than "we sent a bad version".
+// the caller, because a caller that reuses one makes the server discard the
+// edit — and the symptom is stale squiggles, which reads as "the LSP is
+// broken" rather than "we sent a bad version". Full sync permits gaps when a
+// queued change is replaced.
 func (c *Client) DidChange(uri, text string) error {
 	c.mu.Lock()
-	v, ok := c.docs[uri]
-	if !ok {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if _, ok := c.docs[uri]; !ok {
 		return nil // never opened; nothing to update
 	}
-	v++
-	c.docs[uri] = v
-	c.mu.Unlock()
-
-	return c.notify("textDocument/didChange", didChangeParams{
-		TextDocument:   versionedTextDocumentIdentifier{URI: uri, Version: v},
+	c.docVersion++
+	c.docs[uri] = c.docVersion
+	return c.queueDocument(uri, "textDocument/didChange", didChangeParams{
+		TextDocument:   versionedTextDocumentIdentifier{URI: uri, Version: c.docVersion},
 		ContentChanges: []contentChange{{Text: text}},
 	})
 }
@@ -331,7 +375,10 @@ func (c *Client) DidChange(uri, text string) error {
 // (eslint, and anything that shells out to a linter) only run their full
 // analysis on save.
 func (c *Client) DidSave(uri, text string) error {
-	return c.notify("textDocument/didSave", didSaveParams{
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.docChanges, uri)
+	return c.queueDocument(uri, "textDocument/didSave", didSaveParams{
 		TextDocument: textDocumentIdentifier{URI: uri},
 		Text:         text,
 	})
@@ -340,11 +387,119 @@ func (c *Client) DidSave(uri, text string) error {
 // DidClose stops tracking a document.
 func (c *Client) DidClose(uri string) error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	delete(c.docs, uri)
-	c.mu.Unlock()
-	return c.notify("textDocument/didClose", didCloseParams{
+	delete(c.docChanges, uri)
+	return c.queueDocument(uri, "textDocument/didClose", didCloseParams{
 		TextDocument: textDocumentIdentifier{URI: uri},
 	})
+}
+
+// queueDocument appends a frame or replaces the latest pending change for
+// this URI. The caller holds mu. A replacement moves to the tail so surviving
+// notifications retain their order even when several documents are edited.
+func (c *Client) queueDocument(uri, method string, params interface{}) error {
+	if !c.documentWriterRunning() {
+		return fmt.Errorf("%s: document writer closed", c.name)
+	}
+	if method == "textDocument/didChange" {
+		if entry := c.docChanges[uri]; entry != nil {
+			frame := entry.Value.(*documentNotification)
+			frame.params = params
+			c.docQueue.MoveToBack(entry)
+			c.lastDoc = frame
+			return nil
+		}
+	}
+	if c.docQueue.Len() >= maxDocumentNotifications {
+		c.queueFailed = true
+		err := fmt.Errorf("document sync backlog exceeded %d notifications", maxDocumentNotifications)
+		go func() {
+			c.Stop()
+			c.log(err.Error())
+		}()
+		return err
+	}
+	frame := &documentNotification{uri: uri, method: method, params: params, done: make(chan struct{})}
+	entry := c.docQueue.PushBack(frame)
+	if method == "textDocument/didChange" {
+		c.docChanges[uri] = entry
+	}
+	c.lastDoc = frame
+	select {
+	case c.docWake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// documentWriterRunning checks the connection while the caller holds mu.
+func (c *Client) documentWriterRunning() bool {
+	select {
+	case <-c.readDone:
+		return false
+	default:
+		return !c.closed && !c.queueFailed
+	}
+}
+
+// writeDocuments drains the document queue with no queue lock held during
+// encoding or I/O, so submitting a change never waits for the server.
+func (c *Client) writeDocuments() {
+	defer close(c.writeDone)
+	defer func() {
+		c.mu.Lock()
+		c.queueFailed = true
+		c.docQueue.Init()
+		clear(c.docChanges)
+		c.lastDoc = nil
+		c.mu.Unlock()
+	}()
+	for {
+		c.mu.Lock()
+		entry := c.docQueue.Front()
+		if c.queueFailed || (c.closed && entry == nil) {
+			c.mu.Unlock()
+			return
+		}
+		select {
+		case <-c.readDone:
+			c.mu.Unlock()
+			return
+		default:
+		}
+		if entry == nil {
+			c.mu.Unlock()
+			select {
+			case <-c.docWake:
+				continue
+			case <-c.docStop:
+				continue
+			case <-c.readDone:
+				return
+			}
+		}
+		frame := c.docQueue.Remove(entry).(*documentNotification)
+		if c.docChanges[frame.uri] == entry {
+			delete(c.docChanges, frame.uri)
+		}
+		c.mu.Unlock()
+
+		err := c.notify(frame.method, frame.params)
+		c.mu.Lock()
+		close(frame.done)
+		if c.lastDoc == frame {
+			c.lastDoc = nil
+		}
+		stopping := c.closed
+		c.mu.Unlock()
+		if err != nil {
+			if !stopping {
+				c.log("document sync: " + err.Error())
+			}
+			return
+		}
+	}
 }
 
 // Hover asks what is under the cursor. Returns "" when the server has nothing
@@ -488,6 +643,10 @@ func (c *Client) CodeAction(ctx context.Context, uri string, rng Range, diags []
 // call issues a request and waits for its response or the context deadline.
 func (c *Client) call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
 	c.mu.Lock()
+	var priorDocumentWrite <-chan struct{}
+	if c.lastDoc != nil {
+		priorDocumentWrite = c.lastDoc.done
+	}
 	if c.closed && method != "shutdown" && method != "exit" {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("%s: client closed", c.name)
@@ -504,6 +663,17 @@ func (c *Client) call(ctx context.Context, method string, params interface{}) (j
 		c.mu.Unlock()
 	}()
 
+	// Requests keep their direct transport path, but must see document
+	// notifications that were already queued when the request started.
+	if priorDocumentWrite != nil && method != "shutdown" {
+		select {
+		case <-priorDocumentWrite:
+		case <-c.writeDone:
+			return nil, fmt.Errorf("%s: document writer closed", c.name)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if err := c.write(rpcRequest{JSONRPC: "2.0", ID: &id, Method: method, Params: params}); err != nil {
 		return nil, err
 	}

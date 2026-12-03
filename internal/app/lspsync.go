@@ -21,6 +21,8 @@ package app
 
 import (
 	"time"
+
+	"github.com/cloudmanic/spice-edit/internal/editor"
 )
 
 // lspChangeObserver, when non-nil, sees every didChange maybeSyncLSP sends.
@@ -41,15 +43,20 @@ func (e *lspWakeEvent) apply(a *App) {
 	a.lspWakeArmed = false
 }
 
-// lspChangePending reports whether the active document has edits the server has
+// lspChangePending reports whether the document has edits the server has
 // not been sent. It is a map lookup and an integer compare — no buffer walk.
-func (a *App) lspChangePending() bool {
-	tab := a.activeTabPtr()
-	if tab == nil || tab.Path == "" || tab.IsImage() {
-		return false
-	}
+func (a *App) lspChangePending(tab *editor.Tab) bool {
 	sent, ok := a.lspSentVersion[tab.Path]
 	return !ok || sent != tab.Buffer.Version()
+}
+
+// syncLSPText records the version queued for an already-open server document.
+func (a *App) syncLSPText(tab *editor.Tab, text string) {
+	if a.lspSentVersion == nil {
+		a.lspSentVersion = make(map[string]uint64)
+	}
+	a.lspSentVersion[tab.Path] = tab.Buffer.Version()
+	a.lspDidChange(tab.Path, text)
 }
 
 // scheduleLSPWake arms exactly one timer that posts an lspWakeEvent after d.
