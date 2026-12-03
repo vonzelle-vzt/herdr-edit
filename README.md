@@ -516,8 +516,6 @@ Everything that drives a running editor from outside goes through files in
 | `herdr-edit --debug frames [--instance ID]` | Prints the paused frames as JSON. |
 | `herdr-edit --capabilities` | One JSON object: `capabilitiesSchema`, `version`, `verbs`, `openAt`, `startFile`, `startConfig`, `debugSessionSchema`, `vizSchema`, `liveEditors`. Side-effect free. Gate new consumer features on it, never on a version string. |
 
-Use `--instance ID` with `evaluate` or `frames` to select an editor when several editors have debug sessions.
-
 **Exit codes.** `0` means the request was **queued** while a live editor that can claim it was
 registered: it is *not* a confirmation that anything opened. For a request that names a file, that
 means an editor whose project root contains the file; for one with no file, any live editor. `1`
@@ -529,6 +527,9 @@ an `--open-at` is picked up by the next editor started in that project; a `--deb
 root (symlinks resolved on both sides), and that includes a `start` while a session is paused, so a
 start that names a FILE reaches only the editor whose project contains it. A `start` with **no** FILE
 reaches every running editor; consumers should always name the file.
+
+**Several debug sessions.** Use `--instance ID` with `evaluate` or `frames` to select an editor
+when more than one has a debug session.
 
 **Liveness.** Each running editor writes `editors/<pid>.json` (`{schema, pid, instance, root, version,
 startedAt, lastBeat}`, mode 0600) and refreshes `lastBeat` on the 10-second tick. An entry counts only
