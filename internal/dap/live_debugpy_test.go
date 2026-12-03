@@ -40,7 +40,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -608,77 +607,49 @@ func TestLiveDebugpyProgramOutputArrivesAsEvents(t *testing.T) {
 	// No breakpoints: let it run straight through and print.
 	s := startDebugpySession(t, ctx, func([]string) []SourceBreakpoint { return nil })
 
+	if err := s.client.WaitEvent(ctx, EventTerminated); err != nil {
+		t.Fatalf("debuggee did not terminate: %v; events seen: %v", err, s.waiter.col.names())
+	}
+
+	// debugpy forwards unbuffered stdout in chunks. A single Python print can
+	// span several DAP output events, so assert against the reconstructed stream.
+	s.waiter.col.mu.Lock()
+	stdout := debugpyStdout(s.waiter.col.events)
+	s.waiter.col.mu.Unlock()
 	want := pyStdoutSentinel + " 5 45" // add(2,3) and count_to(10)
-	deadline := time.Now().Add(debugpyTimeout)
-	for time.Now().Before(deadline) {
-		s.waiter.col.mu.Lock()
-		for _, e := range s.waiter.col.events {
-			if e.Event != EventOutput {
-				continue
-			}
-			var oe OutputEvent
-			if err := unmarshalBody(e.Body, &oe); err != nil {
-				continue
-			}
-			if strings.Contains(oe.Output, want) {
-				category := oe.Category
-				s.waiter.col.mu.Unlock()
-				t.Logf("program stdout arrived as an output event: category=%q output=%q",
-					category, strings.TrimSpace(oe.Output))
-				if s.countStoppedEvents() != 0 {
-					t.Errorf("the program stopped %d time(s) with no breakpoints set",
-						s.countStoppedEvents())
-				}
-				return
-			}
-		}
-		s.waiter.col.mu.Unlock()
-		time.Sleep(50 * time.Millisecond)
+	if !strings.Contains(stdout, want) {
+		t.Fatalf("debuggee stdout = %q, want %q; events seen: %v\nstderr: %v",
+			stdout, want, s.waiter.col.names(), s.client.LastStderr())
 	}
-	// 🔴 MEASURED PLATFORM DIFFERENCE, not a flake, and not hidden.
-	//
-	// On macOS the debuggee's stdout arrives as an output event within seconds.
-	// On linux CI it does not: the session is otherwise healthy and completes
-	// (initialized, process, thread, output x4, exited, terminated) and output
-	// events DO arrive -- they simply never carry the program's own print().
-	// Same debugpy, same fixture, same outputMode:remote.
-	//
-	// So the strict assertion holds where it was verified, and elsewhere this
-	// asserts the weaker property that is still real -- the program ran and the
-	// adapter streamed output at all -- and says loudly what was not observed.
-	// Silently skipping would leave a user on that platform with an empty debug
-	// console and nothing to explain it; asserting it anyway would just be red.
-	seen := s.waiter.col.names()
-	if runtime.GOOS != "darwin" {
-		var outputs int
-		s.waiter.col.mu.Lock()
-		for _, e := range s.waiter.col.events {
-			if e.Event == EventOutput {
-				outputs++
-			}
-		}
-		s.waiter.col.mu.Unlock()
-		if outputs == 0 {
-			t.Fatalf("no output events at all on %s; events seen: %v", runtime.GOOS, seen)
-		}
-		if !containsEvent(seen, EventTerminated) {
-			t.Fatalf("the program never terminated on %s; events seen: %v", runtime.GOOS, seen)
-		}
-		t.Logf("KNOWN LIMITATION on %s: %d output event(s) arrived and the program ran to "+
-			"completion, but none carried the debuggee stdout %q. The debug console will be "+
-			"missing the program's own print output on this platform.", runtime.GOOS, outputs, want)
-		return
+	if stopped := s.countStoppedEvents(); stopped != 0 {
+		t.Errorf("the program stopped %d time(s) with no breakpoints set", stopped)
 	}
-	t.Fatalf("the program's stdout (%q) never arrived as an output event; events seen: %v\nstderr: %v",
-		want, seen, s.client.LastStderr())
 }
 
-// containsEvent reports whether an event name appears in a collected list.
-func containsEvent(names []string, want string) bool {
-	for _, n := range names {
-		if n == want {
-			return true
+// TestDebugpyStdoutJoinsChunks checks that interleaved adapter logs do not
+// split or contaminate a debuggee line delivered in multiple events.
+func TestDebugpyStdoutJoinsChunks(t *testing.T) {
+	events := []Event{
+		{Event: EventOutput, Body: []byte(`{"category":"stdout","output":"DEBUGPY-FIXTURE-"}`)},
+		{Event: EventOutput, Body: []byte(`{"category":"stderr","output":"adapter log"}`)},
+		{Event: EventOutput, Body: []byte(`{"category":"stdout","output":"PRINTED-THIS 5 45\n"}`)},
+	}
+	if got, want := debugpyStdout(events), pyStdoutSentinel+" 5 45\n"; got != want {
+		t.Errorf("debugpy stdout = %q, want %q", got, want)
+	}
+}
+
+// debugpyStdout reconstructs stdout in wire order without mixing in adapter logs.
+func debugpyStdout(events []Event) string {
+	var stdout strings.Builder
+	for _, e := range events {
+		if e.Event != EventOutput {
+			continue
+		}
+		var output OutputEvent
+		if unmarshalBody(e.Body, &output) == nil && output.Category == "stdout" {
+			stdout.WriteString(output.Output)
 		}
 	}
-	return false
+	return stdout.String()
 }
