@@ -142,9 +142,9 @@ func TestManager_StopDuringStartDoesNotOrphanServer(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan *Client, 1)
 	orig := startClient
-	startClient = func(ctx context.Context, name string, _ []string, root string) (*Client, error) {
+	startClient = func(ctx context.Context, name string, _ []string, root string, h Handlers) (*Client, error) {
 		<-release
-		c, err := Start(ctx, name, argv, root)
+		c, err := StartWith(ctx, name, argv, root, h)
 		if err == nil {
 			started <- c
 		}
@@ -190,5 +190,47 @@ func TestManager_StopDuringStartDoesNotOrphanServer(t *testing.T) {
 			t.Fatal("late-started client was left running")
 		}
 	default:
+	}
+}
+
+// TestManager_HandsItsHandlersToTheLaunch pins that the manager passes its
+// callbacks INTO the launch. Assigning them to the client afterwards is the
+// data race this replaced, and nothing but the race detector would notice it
+// coming back.
+func TestManager_HandsItsHandlersToTheLaunch(t *testing.T) {
+	argv := withHelper(t, "ok")
+	seen := make(chan Handlers, 1)
+	orig := startClient
+	startClient = func(ctx context.Context, name string, _ []string, root string, h Handlers) (*Client, error) {
+		seen <- h
+		return StartWith(ctx, name, argv, root, h)
+	}
+	t.Cleanup(func() { startClient = orig })
+
+	root := t.TempDir()
+	bin := filepath.Join(root, "node_modules", ".bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "vtsls"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(root)
+	t.Cleanup(m.Stop)
+	m.OnLog = func(string) {}
+	m.OnDiagnostics = func(string, []Diagnostic) {}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	m.DidOpen(ctx, filepath.Join(root, "a.ts"), "let a = 1\n")
+
+	select {
+	case h := <-seen:
+		if h.OnLog == nil || h.OnDiagnostics == nil {
+			t.Fatalf("launch received handlers %+v, want both of the manager's", h)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the manager never launched a server for a.ts")
 	}
 }

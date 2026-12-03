@@ -118,7 +118,7 @@ func NewManager(root string) *Manager {
 
 // startClient launches a server. A variable so a test can hold a launch open
 // across Manager.Stop and prove the late client is not orphaned.
-var startClient = Start
+var startClient = StartWith
 
 // serverFor finds the table entry handling a language.
 func serverFor(lang string) (Server, bool) {
@@ -203,7 +203,9 @@ func (m *Manager) clientFor(ctx context.Context, lang string) *Client {
 		return nil
 	}
 
-	c, err := startClient(ctx, s.Name, argv, URI(m.root))
+	// The handlers go in through StartWith, not onto c afterwards: the client's
+	// read loop is running before this call returns.
+	c, err := startClient(ctx, s.Name, argv, URI(m.root), Handlers{OnDiagnostics: m.OnDiagnostics, OnLog: m.OnLog})
 	if err != nil {
 		m.mu.Lock()
 		m.failed[s.Name] = true
@@ -213,8 +215,6 @@ func (m *Manager) clientFor(ctx context.Context, lang string) *Client {
 		}
 		return nil
 	}
-	c.OnDiagnostics = m.OnDiagnostics
-	c.OnLog = m.OnLog
 
 	m.mu.Lock()
 	if m.stopped {
