@@ -1843,3 +1843,57 @@ func BenchmarkSaveLargeBuffer(b *testing.B) {
 		b.Fatalf("save did not persist undo history: %v", err)
 	}
 }
+
+// TestUnwrappedRenderScrolledGrid pins every glyph and style from the original renderer.
+func TestUnwrappedRenderScrolledGrid(t *testing.T) {
+	const w, h = 16, 5
+	tab := wrapTab("é\tAB\tCDEFGHIJKLMNOP"+strings.Repeat("z", 4096), "", "!", "abc\tXYZ")
+	tab.Wrap = false
+	tab.ScrollX = 2
+	tab.Cursor = Position{Line: 0, Col: 6}
+	tab.Anchor = Position{Line: 0, Col: 15}
+	tab.FindMatches = []Match{{Line: 0, Col: 3, Width: 2}, {Line: 0, Col: 8, Width: 3}}
+	tab.FindIndex = 1
+	th := theme.Default()
+	base := tcell.StyleDefault.Background(th.BG).Foreground(th.Text)
+	active := base.Background(th.LineHL)
+	styles := map[tcell.Style]byte{
+		base: '.', active: 'c', base.Foreground(th.Muted): 'g',
+		active.Foreground(th.AccentSoft): 'n', active.Foreground(th.Muted): 'o',
+		active.Background(th.Selection): 's', active.Background(th.FindMatch): 'm',
+		active.Background(th.FindCurrent).Foreground(th.BG): 'f',
+	}
+	scr := newSimScreen(t, w, h)
+	defer scr.Fini()
+	tab.Render(scr, th, 0, 0, w, h)
+	want := []struct{ glyphs, styles string }{
+		{"    1  ‹B  CDEF›", "nnnnnccommmcssfo"},
+		{"    2  ‹        ", "ggggg..g........"},
+		{"    3  ‹        ", "ggggg..g........"},
+		{"    4  ‹ XYZ    ", "ggggg..g........"},
+		{"                ", "................"},
+	}
+	for y := range h {
+		var glyphs, codes strings.Builder
+		for x := range w {
+			r, _, style, _ := scr.GetContent(x, y)
+			glyphs.WriteRune(r)
+			code, ok := styles[style]
+			if !ok {
+				t.Fatalf("unexpected style at (%d,%d): %v", x, y, style)
+			}
+			codes.WriteByte(code)
+		}
+		if glyphs.String() != want[y].glyphs || codes.String() != want[y].styles {
+			t.Errorf("row %d = %q %q; want %q %q", y, glyphs.String(), codes.String(), want[y].glyphs, want[y].styles)
+		}
+	}
+	x, y, visible := scr.GetCursor()
+	if x != 12 || y != 0 || !visible {
+		t.Errorf("cursor = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	}
+	x, y, visible = tab.ScreenPos(0, 6, w, h)
+	if x != 12 || y != 0 || !visible {
+		t.Errorf("overlay = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	}
+}

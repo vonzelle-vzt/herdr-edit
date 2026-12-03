@@ -958,6 +958,7 @@ func (t *Tab) Render(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 		contentW = 1
 	}
 
+	cursorX, cursorY, cursorOn := 0, 0, false
 	for row := 0; row < h; row++ {
 		lineIdx := t.ScrollY + row
 		if lineIdx >= t.Buffer.LineCount() {
@@ -1001,68 +1002,87 @@ func (t *Tab) Render(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 		// — a tab one cell into the line still expands to the next stop,
 		// not the next-stop-from-the-scroll-offset. ScrollX skips runes;
 		// the visual column we paint at is rune-walked from there.
-		runes := []rune(t.Buffer.Lines[lineIdx])
 		var styles []tcell.Style
 		if lineIdx < len(t.Styles) {
 			styles = t.Styles[lineIdx]
 		}
-		scrollVisual := LineVisualCol(runes, t.ScrollX)
-		visualCol := 0 // visual cell offset from the start of the LINE
-		for runeIdx, r := range runes {
+		runeIdx, visualCol := 0, 0
+		scrollVisual, cursorVisual := 0, 0
+		for _, r := range t.Buffer.Lines[lineIdx] {
+			if runeIdx == t.ScrollX {
+				scrollVisual = visualCol
+			}
+			if isCursorLine && runeIdx == t.Cursor.Col {
+				cursorVisual = visualCol
+			}
 			width := RuneVisualWidth(r, visualCol)
-			if runeIdx >= t.ScrollX {
-				// Once we're past ScrollX, paint each cell of this rune.
-				// The rune's first cell shows the actual glyph (or ' '
-				// for tabs); padding cells for a multi-cell tab show a
-				// space so the trailing tab area still gets the right bg.
-				st := bgStyle
-				// A nil row is intentionally unhighlighted.
-				if styles != nil && runeIdx < len(styles) {
-					st = styles[runeIdx]
-				}
-				st = st.Background(lineBg)
-				if hasSel {
-					p := Position{Line: lineIdx, Col: runeIdx}
-					if !PosLess(p, selStart) && PosLess(p, selEnd) {
-						st = st.Background(th.Selection)
-					}
-				}
-				if mIdx := t.matchAtRune(lineIdx, runeIdx); mIdx >= 0 {
-					if mIdx == t.FindIndex {
-						st = st.Background(th.FindCurrent).Foreground(th.BG)
-					} else {
-						st = st.Background(th.FindMatch)
-					}
-				}
-				glyph := r
-				if r == '\t' {
-					glyph = ' '
-				}
-				for cell := 0; cell < width; cell++ {
-					sc := visualCol - scrollVisual + cell
-					if sc < 0 {
-						continue
-					}
-					if sc >= contentW {
-						break
-					}
-					ch := glyph
-					if cell > 0 {
-						ch = ' '
-					}
-					scr.SetContent(contentX+sc, cy, ch, nil, st)
+			if runeIdx < t.ScrollX {
+				runeIdx++
+				visualCol += width
+				continue
+			}
+			if visualCol-scrollVisual >= contentW {
+				// Include the first hidden rune in the width so an exact
+				// fit is distinguishable from overflow.
+				visualCol += width
+				break
+			}
+
+			st := bgStyle
+			// A nil row is intentionally unhighlighted.
+			if styles != nil && runeIdx < len(styles) {
+				st = styles[runeIdx]
+			}
+			st = st.Background(lineBg)
+			if hasSel {
+				p := Position{Line: lineIdx, Col: runeIdx}
+				if !PosLess(p, selStart) && PosLess(p, selEnd) {
+					st = st.Background(th.Selection)
 				}
 			}
+			if mIdx := t.matchAtRune(lineIdx, runeIdx); mIdx >= 0 {
+				if mIdx == t.FindIndex {
+					st = st.Background(th.FindCurrent).Foreground(th.BG)
+				} else {
+					st = st.Background(th.FindMatch)
+				}
+			}
+			glyph := r
+			if r == '\t' {
+				glyph = ' '
+			}
+			for cell := 0; cell < width; cell++ {
+				sc := visualCol - scrollVisual + cell
+				if sc >= contentW {
+					break
+				}
+				ch := glyph
+				if cell > 0 {
+					ch = ' '
+				}
+				scr.SetContent(contentX+sc, cy, ch, nil, st)
+			}
+			runeIdx++
 			visualCol += width
+		}
+		if runeIdx <= t.ScrollX {
+			scrollVisual = visualCol
+		}
+		if isCursorLine {
+			if t.Cursor.Col >= runeIdx {
+				cursorVisual = visualCol
+			}
+			if offset := cursorVisual - scrollVisual; offset >= 0 && offset < contentW {
+				cursorX, cursorY, cursorOn = contentX+offset, cy, true
+			}
 		}
 
 		// Overflow affordance: paint a muted '‹' / '›' over the leftmost /
 		// rightmost content cell when the line extends past the viewport
 		// in that direction. Without this hint a terminal user has no way
 		// to tell that more content exists off-screen — there's no
-		// scrollbar to clue them in. visualCol now equals the total
-		// visual width of the line; scrollVisual is the visual cell
-		// corresponding to ScrollX.
+		// scrollbar to clue them in. The walk stops once it can
+		// distinguish overflow from an exact fit.
 		overflowStyle := tcell.StyleDefault.Background(lineBg).Foreground(th.Muted)
 		if t.ScrollX > 0 {
 			scr.SetContent(contentX, cy, '‹', nil, overflowStyle)
@@ -1072,16 +1092,8 @@ func (t *Tab) Render(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 		}
 	}
 
-	// Position the hardware cursor at its visual column (so a cursor
-	// past a tab lands at the tab's *end* cell, not just rune-Col cells
-	// to the right of ScrollX).
-	cy := y + (t.Cursor.Line - t.ScrollY)
-	cursorRunes := t.Buffer.LineRunes(t.Cursor.Line)
-	cursorVisual := LineVisualCol(cursorRunes, t.Cursor.Col)
-	scrollVisual := LineVisualCol(cursorRunes, t.ScrollX)
-	cx := contentX + (cursorVisual - scrollVisual)
-	if cy >= y && cy < y+h && cx >= contentX && cx < contentX+contentW {
-		scr.ShowCursor(cx, cy)
+	if cursorOn {
+		scr.ShowCursor(cursorX, cursorY)
 	} else {
 		scr.HideCursor()
 	}
