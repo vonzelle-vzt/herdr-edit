@@ -36,13 +36,11 @@ func TestRuneVisualWidth_Tab(t *testing.T) {
 	}
 }
 
-// TestRuneVisualWidth_Other always returns 1 for non-tabs. Wide-char
-// support (CJK, emoji) is intentionally not implemented yet — pinning
-// 1 here makes that gap explicit.
+// TestRuneVisualWidth_Other covers ordinary, wide, and standalone zero-width runes.
 func TestRuneVisualWidth_Other(t *testing.T) {
-	for _, r := range []rune{'a', '✓', '☃'} {
-		if got := RuneVisualWidth(r, 0); got != 1 {
-			t.Errorf("RuneVisualWidth(%q) = %d, want 1", r, got)
+	for r, want := range map[rune]int{'a': 1, '世': 2, 'Ａ': 2, '😀': 2, 0x0301: 1, 0xfe0f: 1, 0x200d: 1} {
+		if got := RuneVisualWidth(r, 0); got != want {
+			t.Errorf("RuneVisualWidth(%q) = %d, want %d", r, got, want)
 		}
 	}
 }

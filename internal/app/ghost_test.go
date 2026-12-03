@@ -595,27 +595,49 @@ func TestGhostRevisionIsTheBufferStamp(t *testing.T) {
 // editor draws after Tab, rune for rune, including a decomposed accent and a
 // wide CJK rune: the preview never promises text the insert does not produce.
 func TestGhostPreviewMatchesInsert(t *testing.T) {
-	a := ghostApp(t, "x := \n", 0, 5)
+	a := ghostApp(t, "x := 界z\n", 0, 5)
 	tab := a.activeTabPtr()
 	var g ghostText
 	suggestion := "\"café 世界\""
 	if !g.offer(tab, g.revision(tab), tab.Cursor, suggestion) {
 		t.Fatal("setup: offer refused")
 	}
+	// tcell's simulator skips the trailing front cell of each wide glyph.
+	// Start both frames blank so stale glyphs cannot appear in those cells.
+	a.screen.Clear()
+	a.screen.Show()
 	_, previewCells, _ := ghostRow(t, a, &g)
 	preview := cellRunes(previewCells)
+	wide, closingQuote, end := -1, -1, -1
+	for x, c := range previewCells {
+		if len(c.Runes) == 0 {
+			continue
+		}
+		switch c.Runes[0] {
+		case '世':
+			wide = x
+		case '"':
+			closingQuote = x
+		case 'z':
+			end = x
+		}
+	}
+	if wide < 0 || closingQuote != wide+4 || end != closingQuote+3 {
+		t.Errorf("ghost wide start=%d ending quote=%d tail z=%d", wide, closingQuote, end)
+	}
 	if !g.handleKey(keyEv(tcell.KeyTab, 0), tab, false) {
 		t.Fatal("Tab did not accept")
 	}
+	a.screen.Clear()
+	a.screen.Show()
 	var none ghostText
 	_, insertedCells, _ := ghostRow(t, a, &none)
 	inserted := cellRunes(insertedCells)
 	if preview != inserted {
 		t.Fatalf("preview %q differs from inserted %q", preview, inserted)
 	}
-	// The editor's renderer draws every non-tab rune as one cell, so it does
-	// not compose the accent or reserve two cells for 世 in buffer text
-	// either; the ghost reproduces that exactly rather than promising better.
+	// The accent remains standalone. The wide suggestion and the displaced
+	// wide tail both reserve their second cell.
 }
 
 // benchGhostTab builds a tab of n lines with a suggestion showing at the end

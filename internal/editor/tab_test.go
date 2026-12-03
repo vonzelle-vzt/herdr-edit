@@ -1844,7 +1844,7 @@ func BenchmarkSaveLargeBuffer(b *testing.B) {
 	}
 }
 
-// TestUnwrappedRenderScrolledGrid pins every glyph and style from the original renderer.
+// TestUnwrappedRenderScrolledGrid pins glyphs and styles when ScrollX starts inside a tab.
 func TestUnwrappedRenderScrolledGrid(t *testing.T) {
 	const w, h = 16, 5
 	tab := wrapTab("é\tAB\tCDEFGHIJKLMNOP"+strings.Repeat("z", 4096), "", "!", "abc\tXYZ")
@@ -1867,7 +1867,7 @@ func TestUnwrappedRenderScrolledGrid(t *testing.T) {
 	defer scr.Fini()
 	tab.Render(scr, th, 0, 0, w, h)
 	want := []struct{ glyphs, styles string }{
-		{"    1  ‹B  CDEF›", "nnnnnccommmcssfo"},
+		{"    1  ‹ AB  CD›", "nnnnnccoccmmmcso"},
 		{"    2  ‹        ", "ggggg..g........"},
 		{"    3  ‹        ", "ggggg..g........"},
 		{"    4  ‹ XYZ    ", "ggggg..g........"},
@@ -1889,11 +1889,11 @@ func TestUnwrappedRenderScrolledGrid(t *testing.T) {
 		}
 	}
 	x, y, visible := scr.GetCursor()
-	if x != 12 || y != 0 || !visible {
-		t.Errorf("cursor = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	if x != 14 || y != 0 || !visible {
+		t.Errorf("cursor = (%d,%d), visible %t; want (14,0), visible", x, y, visible)
 	}
 	x, y, visible = tab.ScreenPos(0, 6, w, h)
-	if x != 12 || y != 0 || !visible {
-		t.Errorf("overlay = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	if x != 14 || y != 0 || !visible {
+		t.Errorf("overlay = (%d,%d), visible %t; want (14,0), visible", x, y, visible)
 	}
 }

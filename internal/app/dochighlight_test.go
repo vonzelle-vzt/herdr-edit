@@ -273,3 +273,36 @@ func BenchmarkDocumentHighlightsWideLine(b *testing.B) {
 		a.drawDocumentHighlights()
 	}
 }
+
+// TestDocumentHighlightWideIdentifier checks both cells of each rendered letter.
+func TestDocumentHighlightWideIdentifier(t *testing.T) {
+	a, _ := appWithFile(t, "世界\n😀 世界 z\n")
+	a.draw()
+	a.screen.Show()
+	cells, w, _ := a.screen.(tcell.SimulationScreen).GetContents()
+	ex, ey, ew, _ := a.editorRect()
+	y := ey + 1
+	first, next := -1, -1
+	for x := ex; x < ex+ew; x++ {
+		runes := cells[y*w+x].Runes
+		if len(runes) == 0 {
+			continue
+		}
+		switch runes[0] {
+		case '世':
+			first = x
+		case '界':
+			next = x
+		}
+	}
+	if first < 0 || next != first+2 {
+		t.Fatalf("rendered identifier letters at %d and %d", first, next)
+	}
+	for x := ex; x < ex+ew; x++ {
+		_, _, st, _ := a.screen.GetContent(x, y)
+		_, bg, _ := st.Decompose()
+		if (bg == a.theme.FindMatch) != (x >= first && x < next+2) {
+			t.Errorf("incorrect identifier tint at x=%d", x)
+		}
+	}
+}

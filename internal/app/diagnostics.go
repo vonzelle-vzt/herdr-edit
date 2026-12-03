@@ -310,7 +310,6 @@ func (a *App) drawDiagnostics() {
 
 		for line := firstLine; line <= lastLine; line++ {
 			text := tab.LineText(line)
-			runes := []rune(text)
 			// The server speaks UTF-16; the buffer is rune-indexed. Converting
 			// per line is what keeps a squiggle under the right characters on a
 			// line containing an emoji or CJK text.
@@ -318,7 +317,7 @@ func (a *App) drawDiagnostics() {
 			if line == d.Range.Start.Line {
 				startCol = lsp.UTF16ToRuneCol(text, d.Range.Start.Character)
 			}
-			endCol := len(runes)
+			endCol := tab.LineRuneLen(line)
 			if line == d.Range.End.Line {
 				endCol = lsp.UTF16ToRuneCol(text, d.Range.End.Character)
 			}
@@ -328,34 +327,19 @@ func (a *App) drawDiagnostics() {
 				endCol = startCol + 1
 			}
 
-			// The visual column is carried along the walk instead of being
-			// recomputed from column 0 per cell (what ScreenPos does, and what
-			// made this loop quadratic in line length). It is the SAME
-			// arithmetic as Tab.ScreenPos — LineVisualCol relative to ScrollX,
-			// offset from contentStart — and TestDrawDiagnosticsAgreesWithScreenPos
-			// holds the two together against ScreenPos itself.
-			contentStart := tab.GutterWidth() + 1
-			scrollVis := editor.LineVisualCol(runes, tab.ScrollX)
-			vis := editor.LineVisualCol(runes, startCol)
-			dy := line - tab.ScrollY
-			for col := startCol; col < endCol; col++ {
-				dx := contentStart + vis - scrollVis
-				if col < len(runes) {
-					vis += editor.RuneVisualWidth(runes[col], vis)
+			// A ScreenPos call for every rune made this quadratic. Walk the
+			// visible spans once and retain each glyph's selection or tint.
+			tab.VisitVisibleSpans(line, startCol, endCol, ew, eh, func(dx, dy, width int, r rune) {
+				if r == '\t' {
+					width = 1 // Keep the existing single underline on a hard tab.
 				}
-				if dx < contentStart {
-					continue // scrolled off to the left
+				for cell := 0; cell < width; cell++ {
+					sx, sy := ex+dx+cell, ey+dy
+					mainc, combc, existing, _ := a.screen.GetContent(sx, sy)
+					_, bg, _ := existing.Decompose()
+					a.screen.SetContent(sx, sy, mainc, combc, style.Background(bg))
 				}
-				if dx >= ew {
-					break // everything further right is off screen too
-				}
-				sx, sy := ex+dx, ey+dy
-				// Repaint the existing rune with the diagnostic style so the
-				// syntax highlighting underneath survives; only the underline
-				// and its colour are ours.
-				mainc, combc, _, _ := a.screen.GetContent(sx, sy)
-				a.screen.SetContent(sx, sy, mainc, combc, style)
-			}
+			})
 		}
 	}
 
@@ -383,10 +367,8 @@ const inlineMessageMinWidth = 20
 // diagnostic draws" a single, easy-to-read reduction step instead of state
 // threaded through the underline arithmetic.
 //
-// Wrapped tabs are skipped outright rather than mapped: Tab.ScreenPos (like
-// the rest of the unwrapped geometry) assumes one buffer line is one screen
-// row, which word wrap breaks, and a message placed on the wrong row is
-// worse than no message at all.
+// Keep inline messages on unwrapped tabs. A wrapped line can use the
+// entire last row, leaving nowhere for its message.
 func (a *App) drawDiagnosticsInline(tab *editor.Tab, diags []lsp.Diagnostic, ex, ey, ew, eh int) {
 	if tab.Wrap {
 		return

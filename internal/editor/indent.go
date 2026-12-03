@@ -23,6 +23,8 @@ package editor
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/rivo/uniseg"
 )
 
 // TabStop is the visual cell width of a hard tab. Four matches what most
@@ -37,19 +39,19 @@ const defaultSpaceIndent = "    "
 
 // RuneVisualWidth returns the cell count occupied by r when it lands at the
 // given visualCol (0-based, measured from the start of the line). Hard tabs
-// expand to fill enough cells to reach the next TabStop boundary; everything
-// else is one cell. This deliberately ignores east-asian wide chars and
-// combining marks — the rest of the buffer code treats one rune as one cell
-// and adding wide-char support is a separate, larger project.
+// expand to the next TabStop. Other runes use tcell's standalone glyph
+// width, with a minimum of one cell for combining marks, variation selectors
+// and joiners. Grapheme cluster layout is outside this per-rune model.
 func RuneVisualWidth(r rune, visualCol int) int {
 	if r == '\t' {
-		w := TabStop - (visualCol % TabStop)
-		if w == 0 {
-			w = TabStop
-		}
-		return w
+		return TabStop - visualCol%TabStop
 	}
-	return 1
+	if r < 128 {
+		return 1
+	}
+	// tcell's CellBuffer.Put already links uniseg and uses the same width
+	// tables and EastAsianAmbiguousWidth setting.
+	return max(1, uniseg.StringWidth(string(r)))
 }
 
 // LineVisualCol returns the visual column (0-based) at the rune position
@@ -70,10 +72,11 @@ func LineVisualCol(runes []rune, runeCol int) int {
 }
 
 // RuneColAtVisual returns the rune index whose start column is at or just
-// before targetVisualCol, snapping clicks inside a tab's visual span back
-// to the tab's start. Used by mouse hit-testing — clicking anywhere in a
-// 4-cell tab places the cursor at the tab character itself, not somewhere
-// "inside" it (which would be a no-op anyway).
+// before targetVisualCol, snapping clicks inside a tab's or a wide glyph's
+// visual span back to its start. Used by mouse hit-testing — clicking anywhere
+// in a 4-cell tab places the cursor at the tab character itself, not somewhere
+// "inside" it (which would be a no-op anyway), and either cell of a two-cell
+// glyph selects that glyph.
 //
 // When targetVisualCol is past the line's end, the rune count is returned
 // (cursor lands at the end-of-line virtual position).

@@ -44,9 +44,8 @@ import (
 //
 // Skipped for wrapped, synthetic and image tabs. The GLYPH handles wrap for
 // free (it goes through Tab.gutterMarker, which renderWrapped also calls), but
-// the tint does not: Tab.ScreenPos assumes one buffer line is one screen row,
-// which word wrap breaks, and a tint painted on the wrong rows is worse than
-// no tint at all — it would claim lines belong to a side they do not.
+// the tint pass remains gated to unwrapped tabs. A tint painted on the wrong
+// rows would claim lines belong to a side they do not.
 func (a *App) drawConflictRegions() {
 	tab := a.activeTabPtr()
 	if tab == nil || tab.IsImage() || tab.Synthetic || tab.Wrap {
@@ -101,46 +100,23 @@ func (a *App) tintLines(tab *editor.Tab, lo, hi int, tint tcell.Color, ex, ey, e
 // tintLine repaints one buffer line's cells with tint, preserving whatever
 // rune and foreground are already there.
 //
-// 🔴 Column math goes through Tab.ScreenPos, no exceptions. It is the only
-// arithmetic in this fork that accounts for BOTH the gutter (+1 separator
-// column) and a hard tab occupying more than one screen cell — both of which
-// have shipped wrong here before, and both of which are invisible on an
-// unindented fixture. The per-rune visual width is then taken from
-// editor.RuneVisualWidth, the identical call Tab.Render makes to decide how
-// many cells a rune covers, so a tab-indented line is tinted across its whole
-// indent rather than leaving holes at each tab stop.
+// The editor owns column math, including the gutter separator and tab
+// stops. Both have shipped wrong when an overlay re-derived them.
 func (a *App) tintLine(tab *editor.Tab, line int, tint tcell.Color, ex, ey, ew, eh int) {
-	// A region cache one tick behind an external reload can name a line the
-	// buffer no longer has. ScreenPos would happily place it — it bounds-checks
-	// against the VIEWPORT, not the buffer — and the tint would land on a blank
-	// row past the end of the file.
+	// A region cache one tick behind an external reload can name a line
+	// the buffer no longer has.
 	if line < 0 || line >= tab.Buffer.LineCount() {
 		return
 	}
-	runes := []rune(tab.LineText(line))
-	// An empty line still gets one tinted cell. Without it a blank line inside
-	// a conflict reads as a gap between two regions rather than part of one.
-	cols := len(runes)
-	if cols == 0 {
-		cols = 1
-	}
-	visual := 0
-	for col := 0; col < cols; col++ {
-		width := 1
-		if col < len(runes) {
-			width = editor.RuneVisualWidth(runes[col], visual)
-		}
-		dx, dy, ok := tab.ScreenPos(line, col, ew, eh)
-		visual += width
-		if !ok {
-			continue // scrolled out of view on either axis
-		}
-		for cell := 0; cell < width && dx+cell < ew; cell++ {
+	// A blank line still belongs to its conflict region.
+	cols := max(1, tab.LineRuneLen(line))
+	tab.VisitVisibleSpans(line, 0, cols, ew, eh, func(dx, dy, width int, _ rune) {
+		for cell := 0; cell < width; cell++ {
 			sx, sy := ex+dx+cell, ey+dy
 			mainc, combc, existing, _ := a.screen.GetContent(sx, sy)
 			a.screen.SetContent(sx, sy, mainc, combc, existing.Background(tint))
 		}
-	}
+	})
 }
 
 // -----------------------------------------------------------------------------

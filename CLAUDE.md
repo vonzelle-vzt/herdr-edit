@@ -340,6 +340,13 @@ same formula they were checking. An oracle that restates the arithmetic it check
 glyph actually landed. Any new geometry or overlay code needs an assertion of that kind — derived
 from observed output, never from a second copy of the formula.
 
+Buffer positions count runes, while screen positions and horizontal scroll
+count cells. Wrap rows and overlays share the buffer's rune widths and tab
+stops. Draw a wide glyph only when it fits whole. A glyph too wide for a
+wrapped row keeps a styled blank row so it stays reachable by the cursor.
+Standalone zero-width runes reserve one cell. Grapheme clusters, right-to-left
+layout and the editor chrome have separate work ahead.
+
 🔴 **Every buffer mutation must go through `bufInsert`/`bufDelete`**, which keep `Tab.Marks` in step.
 There are **nine** such sites, not the obvious five — `insertAutoClosePair`, both arms of
 `surroundSelection` and `deleteEmptyPair` also rewrite the buffer, so breakpoints would stay correct
@@ -738,6 +745,8 @@ bug: inherited upstream config pointing at infrastructure this fork lacks.
   go-gitignore, and that is the whole list. The LSP client is hand-rolled
   against the stdlib specifically to keep it that way — do not swap it for
   a protocol package.
+  Buffer glyph widths import uniseg directly to match tcell's cell buffer.
+  tcell already links that module, so this adds no transitive dependency.
 - CGO dependencies. The whole point is one static binary.
 - Tree-sitter. We use Chroma intentionally — pure Go, no setup.
 - A separate `homebrew-tap` repo. The formula lives here under
