@@ -335,7 +335,7 @@ func TestRevertFile_NoopWhenAlreadyOriginal(t *testing.T) {
 // verifies it stops growing rather than running away. The cap is small
 // enough (500) that we can hit it in a fast test.
 func TestUndoStack_CapsAtMaxEntries(t *testing.T) {
-	tab := newScratchTab("")
+	tab := newScratchTab(strings.Repeat("line\n", 4_999) + "last")
 	// Each iteration: structural push (no coalescing).
 	for i := 0; i < maxUndoEntries+50; i++ {
 		tab.InsertString(".")
@@ -560,5 +560,71 @@ func TestUndo_MovesBufferVersion(t *testing.T) {
 	}
 	if tab.Buffer.Version() == before {
 		t.Fatal("Undo replaced Lines without moving Buffer.Version")
+	}
+}
+
+// TestUndoHistoryBudgetEvictsOldest checks that large structural edits
+// can still be replayed in order and that the original survives eviction.
+func TestUndoHistoryBudgetEvictsOldest(t *testing.T) {
+	tab := newScratchTab(strings.Repeat("line\n", 49_999) + "last")
+	tab.Marks = map[int]Mark{1: {}}
+	var uncappedBytes int64
+	var prior snapshot
+	for i := 0; i < maxUndoEntries; i++ {
+		tab.Cursor = Position{}
+		tab.Anchor = tab.Cursor
+		tab.InsertString("added\n")
+		newest := tab.undoStack[len(tab.undoStack)-1]
+		if i > 0 {
+			uncappedBytes += snapshotBytes(prior, newest.Lines)
+		}
+		prior = newest
+		if bytes := historyBytes(tab.undoStack); bytes > undoHistoryBudgetBytes {
+			t.Fatalf("edit %d retained %d bytes, budget %d", i, bytes, undoHistoryBudgetBytes)
+		}
+	}
+	uncappedBytes += prior.retainedBytes
+	t.Logf("retained estimates after %d structural edits: %d bytes with entry cap alone, %d bytes with byte budget", maxUndoEntries, uncappedBytes, historyBytes(tab.undoStack))
+	if len(tab.undoStack) >= maxUndoEntries {
+		t.Fatal("large history reached the entry cap without byte eviction")
+	}
+	retained := len(tab.undoStack)
+	for i := maxUndoEntries - 1; i >= maxUndoEntries-retained; i-- {
+		if !tab.Undo() || tab.Buffer.LineCount() != 50_000+i {
+			t.Fatalf("undo did not restore state %d", i)
+		}
+		if _, ok := tab.Marks[1+i]; !ok {
+			t.Fatalf("undo did not restore the mark for state %d", i)
+		}
+	}
+	if tab.Undo() {
+		t.Fatal("oldest history should have been evicted")
+	}
+	if bytes := historyBytes(tab.redoStack); bytes > undoHistoryBudgetBytes {
+		t.Fatalf("redo retained %d bytes, budget %d", bytes, undoHistoryBudgetBytes)
+	}
+	for i := maxUndoEntries - retained + 1; i <= maxUndoEntries; i++ {
+		if !tab.Redo() || tab.Buffer.LineCount() != 50_000+i {
+			t.Fatalf("redo did not restore state %d", i)
+		}
+		if _, ok := tab.Marks[1+i]; !ok {
+			t.Fatalf("redo did not restore the mark for state %d", i)
+		}
+	}
+	if !tab.RevertFile() || tab.Buffer.LineCount() != 50_000 {
+		t.Fatal("revert lost the original")
+	}
+}
+
+// TestSnapshotBytesDistinguishesSharedStorage checks that moved text is
+// discounted while equal text in independent allocations is charged.
+func TestSnapshotBytesDistinguishesSharedStorage(t *testing.T) {
+	shared := strings.Clone("shared")
+	independent := strings.Clone("equal")
+	s := snapshot{Lines: []string{shared, independent}}
+	newer := []string{strings.Clone("equal"), shared}
+	full := snapshotBytes(s, nil)
+	if got := snapshotBytes(s, newer); got != full-int64(len(shared)) {
+		t.Fatalf("estimated %d bytes, want %d", got, full-int64(len(shared)))
 	}
 }
