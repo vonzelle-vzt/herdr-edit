@@ -141,13 +141,8 @@ func TestCompoundsAreRead(t *testing.T) {
 	if !reflect.DeepEqual(file.Compounds[1].Configurations, []string{"Browser"}) {
 		t.Errorf("multi-root members = %v, want [Browser]", file.Compounds[1].Configurations)
 	}
-	// And the wrappers still see only the configurations.
-	cfgs, err := ParseLaunchJSON([]byte(`{"configurations": [{"name": "A", "type": "go"}], "compounds": [{"name": "C"}]}`))
-	if err != nil {
-		t.Fatalf("wrapper parse: %v", err)
-	}
-	if len(cfgs) != 1 {
-		t.Errorf("the thin wrapper returned %d configurations, want 1", len(cfgs))
+	if len(file.Configurations) != 2 || file.Configurations[0].Name != "Server" || file.Configurations[1].Name != "Browser" {
+		t.Errorf("launch configurations = %+v, want Server and Browser", file.Configurations)
 	}
 }
 

@@ -112,10 +112,10 @@ func TestStripJSONCKeepsCommasThatAreNotTrailing(t *testing.T) {
 	}
 }
 
-// TestParseLaunchJSONReadsAVSCodeFile parses a realistic launch.json — comments,
+// TestParseLaunchFileReadsAVSCodeFile parses a realistic launch.json — comments,
 // trailing comma, and keys we do not model — and checks the unmodelled keys
 // survive into Args rather than being silently discarded.
-func TestParseLaunchJSONReadsAVSCodeFile(t *testing.T) {
+func TestParseLaunchFileReadsAVSCodeFile(t *testing.T) {
 	in := []byte(`{
   // See https://go.microsoft.com/fwlink/?linkid=830387
   "version": "0.2.0",
@@ -137,10 +137,11 @@ func TestParseLaunchJSONReadsAVSCodeFile(t *testing.T) {
     }
   ]
 }`)
-	cfgs, err := ParseLaunchJSON(in)
+	file, err := ParseLaunchFile(in)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
+	cfgs := file.Configurations
 	if len(cfgs) != 2 {
 		t.Fatalf("got %d configurations, want 2", len(cfgs))
 	}
@@ -163,21 +164,22 @@ func TestParseLaunchJSONReadsAVSCodeFile(t *testing.T) {
 	}
 }
 
-// TestLoadLaunchConfigsMissingFileIsNotAnError pins the "most projects have
+// TestLoadLaunchFileMissingFileIsNotAnError pins the "most projects have
 // none" case: an absent launch.json must not surface as a failure.
-func TestLoadLaunchConfigsMissingFileIsNotAnError(t *testing.T) {
-	cfgs, err := LoadLaunchConfigs(t.TempDir())
+func TestLoadLaunchFileMissingFileIsNotAnError(t *testing.T) {
+	file, err := LoadLaunchFile(t.TempDir())
 	if err != nil {
 		t.Fatalf("a missing launch.json reported an error: %v", err)
 	}
+	cfgs := file.Configurations
 	if len(cfgs) != 0 {
 		t.Errorf("got %d configs from a project with no launch.json", len(cfgs))
 	}
 }
 
-// TestLoadLaunchConfigsReadsFromDisk covers the real path, including the
+// TestLoadLaunchFileReadsFromDisk covers the real path, including the
 // .vscode directory location.
-func TestLoadLaunchConfigsReadsFromDisk(t *testing.T) {
+func TestLoadLaunchFileReadsFromDisk(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, ".vscode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -193,19 +195,20 @@ func TestLoadLaunchConfigsReadsFromDisk(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "launch.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfgs, err := LoadLaunchConfigs(root)
+	file, err := LoadLaunchFile(root)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
+	cfgs := file.Configurations
 	if len(cfgs) != 1 || cfgs[0].Name != "Debug main" {
 		t.Fatalf("got %+v, want one config named 'Debug main'", cfgs)
 	}
 }
 
-// TestLoadLaunchConfigsMalformedIsAnError checks a genuinely broken file is
+// TestLoadLaunchFileMalformedIsAnError checks a genuinely broken file is
 // reported. Silently ignoring it would leave the user wondering why the
 // configuration they wrote does nothing.
-func TestLoadLaunchConfigsMalformedIsAnError(t *testing.T) {
+func TestLoadLaunchFileMalformedIsAnError(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, ".vscode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -214,7 +217,7 @@ func TestLoadLaunchConfigsMalformedIsAnError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "launch.json"), []byte(`{"configurations": [`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadLaunchConfigs(root); err == nil {
+	if _, err := LoadLaunchFile(root); err == nil {
 		t.Fatal("a truncated launch.json parsed without error")
 	}
 }

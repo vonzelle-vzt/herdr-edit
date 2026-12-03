@@ -64,9 +64,8 @@ var (
 
 // EvalCaps is the part of the adapter's initialize answer the safe path needs.
 //
-// 🔴 These two are NOT in Capabilities, and Client.Initialize decodes into
-// Capabilities and discards the rest of the body. InitializeForEval is the
-// handshake that keeps them, and EvalCapsFromEvent folds a mid-session
+// InitializeForEval decodes these separately from Capabilities, and
+// EvalCapsFromEvent folds a mid-session
 // `capabilities` revision in. The zero value is the safe one: no hover support
 // means the default is REFUSED rather than silently promoted to watch, and no
 // cancel support means a timed-out result is dropped rather than cancelled.
@@ -139,9 +138,9 @@ func pausedCall(ctx context.Context, c *Client, st PauseState, canCancel bool, c
 	return raw, err
 }
 
-// InitializeForEval is Client.Initialize that also keeps the two capabilities
-// the safe evaluate path needs. Same request, same Caps() bookkeeping — the
-// body is simply decoded twice instead of having half of it thrown away.
+// InitializeForEval records the adapter capabilities, including the flags
+// that gate safe evaluation. The caller still owns the configuration sequence
+// because it supplies the breakpoints between initialized and configurationDone.
 func (c *Client) InitializeForEval(ctx context.Context, adapterID string) (Capabilities, EvalCaps, error) {
 	raw, err := c.call(ctx, "initialize", initializeArgsForClient(adapterID))
 	if err != nil {

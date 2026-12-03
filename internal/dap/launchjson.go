@@ -43,38 +43,6 @@ type LaunchConfig struct {
 // where a user who has ever debugged this project already has them.
 const LaunchJSONPath = ".vscode/launch.json"
 
-// LoadLaunchConfigs reads a project's launch.json and returns only its
-// `configurations` array.
-//
-// 🔴 A THIN WRAPPER over LoadLaunchFile, not a second reader. The file is
-// parsed in exactly one place (launchselect.go) so that "what is in this
-// launch.json" can never have two answers — a project whose compounds were
-// visible to one caller and invisible to another is precisely how a
-// configuration goes missing from a picker with nothing to explain it.
-//
-// A missing file is not an error — most projects have none — so it returns an
-// empty slice and no error. A malformed one IS an error: the user wrote
-// something they expect to be used, and silently ignoring it would leave them
-// wondering why their configuration does nothing.
-func LoadLaunchConfigs(root string) ([]LaunchConfig, error) {
-	f, err := LoadLaunchFile(root)
-	if err != nil {
-		return nil, err
-	}
-	return f.Configurations, nil
-}
-
-// ParseLaunchJSON parses launch.json content that has already been read,
-// returning only its configurations. The other thin wrapper — see
-// LoadLaunchConfigs.
-func ParseLaunchJSON(data []byte) ([]LaunchConfig, error) {
-	f, err := ParseLaunchFile(data)
-	if err != nil {
-		return nil, err
-	}
-	return f.Configurations, nil
-}
-
 // stringField reads a string out of a decoded JSON object, tolerating both a
 // missing key and a value of the wrong type.
 func stringField(m map[string]interface{}, key string) string {

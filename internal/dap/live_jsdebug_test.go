@@ -200,7 +200,7 @@ func startJsDebugSession(t *testing.T, ctx context.Context,
 	}
 	t.Cleanup(rootClient.Stop)
 
-	rootCaps, err := rootClient.Initialize(ctx, adapter.AdapterID)
+	rootCaps, _, err := rootClient.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("root initialize: %v (adapter stderr: %v)", err, rootClient.LastStderr())
 	}
@@ -246,7 +246,7 @@ func startJsDebugSession(t *testing.T, ctx context.Context,
 	}
 	t.Cleanup(leaf.Stop)
 
-	caps, err := leaf.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := leaf.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("child initialize: %v", err)
 	}
@@ -644,7 +644,7 @@ func TestLiveJsDebugReportsNoTerminateSupport(t *testing.T) {
 	}
 	defer client.Stop()
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v (adapter stderr: %v)", err, client.LastStderr())
 	}

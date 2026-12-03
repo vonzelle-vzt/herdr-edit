@@ -7,14 +7,8 @@
 
 // launchpicker.go is the CALL SITE internal/dap's launch.json reader never had.
 //
-// 🔴 That reader was complete, careful and unit-tested, and this grep returned
-// nothing but its own definitions:
-//
-//	grep -rn 'LoadLaunchConfigs\|ParseLaunchJSON' --include='*.go' . | grep -v _test.go
-//
-// which is the fork-wide pattern CLAUDE.md records happening three times before:
-// a green test suite proves the engine works, not that anyone can reach it. This
-// file is what makes the grep return a real caller.
+// The picker reads the full launch file so it can show both runnable
+// configurations and compound configurations with an explanation.
 //
 // # What it does
 //

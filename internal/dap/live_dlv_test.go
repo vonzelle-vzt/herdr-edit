@@ -282,7 +282,7 @@ func TestLiveDelveStopsAtBreakpoint(t *testing.T) {
 	defer client.Stop()
 
 	// --- initialize -------------------------------------------------------
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestLiveDelveContinueRunsToCompletion(t *testing.T) {
 	}
 	defer client.Stop()
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
@@ -510,7 +510,7 @@ func TestLiveDelveOutputEventCarriesProgramStdout(t *testing.T) {
 	}
 	defer client.Stop()
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
@@ -638,7 +638,7 @@ func startConfiguredSession(t *testing.T, ctx context.Context,
 	}
 	t.Cleanup(client.Stop)
 
-	caps, err := client.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := client.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("initialize: %v", err)
 	}

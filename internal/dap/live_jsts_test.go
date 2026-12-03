@@ -165,7 +165,7 @@ func TestLiveJsTsBreakpointBindsThroughSourceMap(t *testing.T) {
 	}
 	t.Cleanup(rootClient.Stop)
 
-	if _, err := rootClient.Initialize(ctx, adapter.AdapterID); err != nil {
+	if _, _, err := rootClient.InitializeForEval(ctx, adapter.AdapterID); err != nil {
 		t.Fatalf("root initialize: %v (adapter stderr: %v)", err, rootClient.LastStderr())
 	}
 
@@ -212,7 +212,7 @@ func TestLiveJsTsBreakpointBindsThroughSourceMap(t *testing.T) {
 	}
 	t.Cleanup(leaf.Stop)
 
-	caps, err := leaf.Initialize(ctx, adapter.AdapterID)
+	caps, _, err := leaf.InitializeForEval(ctx, adapter.AdapterID)
 	if err != nil {
 		t.Fatalf("child initialize: %v", err)
 	}
