@@ -523,7 +523,12 @@ func TestReadDebugRequest_CallerCannotMutateCache(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	debugRequestCache = polledFile[DebugRequest]{}
 	n := 4
-	doc, _ := json.Marshal(DebugRequest{Action: DebugActionContinue, Seq: 99, FrameID: &n})
+	// Broadcast parsing preserves optional JSON fields, even when the action
+	// does not use them. Evaluate itself travels through the per-instance inbox.
+	doc, err := json.Marshal(DebugRequest{Action: DebugActionContinue, Seq: 99, FrameID: &n})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(DebugRequestFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -532,8 +537,8 @@ func TestReadDebugRequest_CallerCannotMutateCache(t *testing.T) {
 	}
 	agePast(t, DebugRequestFile(), time.Hour)
 	a, ok := ReadDebugRequest()
-	if !ok || a.FrameID == nil {
-		t.Skip("continue does not carry a frame id in this build")
+	if !ok || a.FrameID == nil || *a.FrameID != n {
+		t.Fatalf("fixture did not round-trip frame id %d: %+v", n, a)
 	}
 	*a.FrameID = 77
 	b, _ := ReadDebugRequest()

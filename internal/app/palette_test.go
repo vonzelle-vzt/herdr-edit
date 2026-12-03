@@ -93,11 +93,19 @@ func TestPalette_DisabledCommandDoesNotFire(t *testing.T) {
 	for _, r := range "save" {
 		a.handlePaletteKey(keyEv(tcell.KeyRune, r))
 	}
-	if len(a.paletteResults) == 0 {
-		t.Skip("no save-like command in this build")
+	save := -1
+	for i, result := range a.paletteResults {
+		if result.cmd.label == "Save" {
+			save = i
+			break
+		}
 	}
-	if a.paletteResults[0].cmd.enabled(a) {
-		t.Skip("Save is enabled in this fixture; nothing to assert")
+	if save < 0 {
+		t.Fatal("palette search did not find Save")
+	}
+	a.paletteSelected = save
+	if a.paletteResults[a.paletteSelected].cmd.enabled(a) {
+		t.Fatal("Save should be disabled with no tab open")
 	}
 	a.handlePaletteKey(keyEv(tcell.KeyEnter, 0))
 	if !a.paletteOpen {

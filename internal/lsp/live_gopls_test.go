@@ -294,16 +294,13 @@ func TestLive_SignatureHelp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Inside the parens of fmt.Println(...).
+	// Just after the opening paren of fmt.Println(g.Greet()).
 	sig, err := m.SignatureHelp(ctx, file, Position{Line: 16, Character: 13})
 	if err != nil {
 		t.Fatalf("signatureHelp: %v", err)
 	}
-	if sig == "" {
-		t.Skip("gopls returned no signature at this position — position-sensitive, not a decode failure")
-	}
-	if !strings.Contains(sig, "(") {
-		t.Errorf("signature %q does not look like a call signature", sig)
+	if !strings.Contains(sig, "Println(") {
+		t.Errorf("signature %q does not describe the fmt.Println call", sig)
 	}
 }
 
