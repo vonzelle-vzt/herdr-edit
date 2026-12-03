@@ -31,6 +31,7 @@
 package search
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 
@@ -113,7 +114,8 @@ type Result struct {
 	// result as if it were complete.
 	Truncated bool
 	// Err is set ONLY for a genuine failure — currently just an unparseable
-	// regex — and is a distinct field from an empty Hits so the two can
+	// regex or a cancelled scan — and is a distinct field from an empty Hits
+	// so the two can
 	// never be confused. This fork has shipped that exact confusion once
 	// already (Tab.FindErr, set by the matcher and read by nobody, so a bad
 	// pattern reported "no results" instead of an error): see CLAUDE.md's
@@ -124,7 +126,8 @@ type Result struct {
 }
 
 // Run scans every file in files (project-relative paths, resolved against
-// root) for opts.Query and returns every hit, in file order.
+// root) for opts.Query and returns every hit, in file order. Cancellation
+// discards any partial hits.
 //
 // A bad regex is validated ONCE up front, against a throwaway one-line
 // buffer, rather than discovered partway through the scan. regexp.Compile
@@ -133,7 +136,7 @@ type Result struct {
 // time a user is waiting on — and it would also mean Result.Hits could be
 // partially populated when Err is set, which is exactly the "was that no
 // results, or did it break?" ambiguity Result.Err exists to prevent.
-func Run(root string, files []string, opts Options) Result {
+func Run(ctx context.Context, root string, files []string, opts Options) Result {
 	res := Result{Files: len(files)}
 	if opts.Query == "" {
 		return res
@@ -160,6 +163,10 @@ func Run(root string, files []string, opts Options) Result {
 	}
 
 	for _, rel := range files {
+		if err := ctx.Err(); err != nil {
+			res.Hits, res.Err = nil, err
+			return res
+		}
 		abs := filepath.Join(root, filepath.FromSlash(rel))
 		info, err := os.Stat(abs)
 		if err != nil || info.IsDir() {
@@ -177,36 +184,46 @@ func Run(root string, files []string, opts Options) Result {
 		}
 		res.Scanned++
 
-		buf := editor.NewBuffer(string(data))
-		matches, err := editor.Matches(buf, opts.Query, findOpts)
-		if err != nil {
-			// Defensive only: the up-front validation above already proved
-			// the pattern compiles, and regexp compilation doesn't depend
-			// on the text it's later run against. Kept rather than
-			// asserted-away so a future change to Matches can't silently
-			// reintroduce the "bad pattern reads as no results" bug this
-			// field exists to prevent.
-			res.Hits = nil
-			res.Err = err
-			return res
-		}
-		for _, m := range matches {
-			if len(res.Hits) >= maxHits {
-				res.Truncated = true
-				break
+		lines := editor.NewBuffer(string(data)).Lines
+		// Match batches of whole lines: Matches treats lines independently,
+		// and a batch gives cancellation a checkpoint without recompiling
+		// the pattern (or normalizing the needle) for every single line.
+		const batchLines = 128
+		for start := 0; start < len(lines); start += batchLines {
+			if err := ctx.Err(); err != nil {
+				res.Hits, res.Err = nil, err
+				return res
 			}
-			res.Hits = append(res.Hits, Hit{
-				Path:  rel,
-				Line:  m.Line,
-				Col:   m.Col,
-				Width: m.Width,
-				Text:  buf.Lines[m.Line],
-			})
+			end := min(start+batchLines, len(lines))
+			matches, err := editor.Matches(&editor.Buffer{Lines: lines[start:end]}, opts.Query, findOpts)
+			if err != nil {
+				// Defensive only: the up-front validation above already proved
+				// the pattern compiles, and regexp compilation doesn't depend
+				// on the text it's later run against. Kept rather than
+				// asserted-away so a future change to Matches can't silently
+				// reintroduce the "bad pattern reads as no results" bug this
+				// field exists to prevent.
+				res.Hits, res.Err = nil, err
+				return res
+			}
+			if err := ctx.Err(); err != nil {
+				res.Hits, res.Err = nil, err
+				return res
+			}
+			for _, m := range matches {
+				line := start + m.Line
+				res.Hits = append(res.Hits, Hit{
+					Path: rel, Line: line, Col: m.Col, Width: m.Width, Text: lines[line],
+				})
+				if len(res.Hits) == maxHits {
+					res.Truncated = true
+					return res
+				}
+			}
 		}
-		if len(res.Hits) >= maxHits {
-			res.Truncated = true
-			break
-		}
+	}
+	if err := ctx.Err(); err != nil {
+		res.Hits, res.Err = nil, err
 	}
 	return res
 }

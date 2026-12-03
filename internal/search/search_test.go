@@ -8,9 +8,13 @@
 package search
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // mustWrite creates a file (and any parent directories) with the given
@@ -33,7 +37,7 @@ func TestRunFindsPlainTextMatch(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir, "greet.go", "package greet\n\nfunc Hello() string {\n\treturn \"hi\"\n}\n")
 
-	res := Run(dir, []string{"greet.go"}, Options{Query: "Hello"})
+	res := Run(context.Background(), dir, []string{"greet.go"}, Options{Query: "Hello"})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
@@ -66,7 +70,7 @@ func TestRunReportsRuneColumnsOnMultibyteLines(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir, "rocket.go", "// 🚀 findBar here\n")
 
-	res := Run(dir, []string{"rocket.go"}, Options{Query: "findBar"})
+	res := Run(context.Background(), dir, []string{"rocket.go"}, Options{Query: "findBar"})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
@@ -89,7 +93,7 @@ func TestRunSurfacesABadRegexAsAnError(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir, "a.go", "package a\n")
 
-	res := Run(dir, []string{"a.go"}, Options{Query: "(unclosed", Regex: true})
+	res := Run(context.Background(), dir, []string{"a.go"}, Options{Query: "(unclosed", Regex: true})
 	if res.Err == nil {
 		t.Fatal("bad regex: Err is nil, want a compile error")
 	}
@@ -109,7 +113,7 @@ func TestRunSkipsBinaryFiles(t *testing.T) {
 		t.Fatalf("write binary fixture: %v", err)
 	}
 
-	res := Run(dir, []string{"readme.txt", "blob.bin"}, Options{Query: "needle"})
+	res := Run(context.Background(), dir, []string{"readme.txt", "blob.bin"}, Options{Query: "needle"})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
@@ -135,7 +139,7 @@ func TestRunSkipsFilesOverMaxFileBytes(t *testing.T) {
 	mustWrite(t, dir, "huge.txt", "needle plus padding\n")
 	mustWrite(t, dir, "small.txt", "needle\n")
 
-	res := Run(dir, []string{"huge.txt", "small.txt"}, Options{Query: "needle", MaxFileBytes: 10})
+	res := Run(context.Background(), dir, []string{"huge.txt", "small.txt"}, Options{Query: "needle", MaxFileBytes: 10})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
@@ -152,7 +156,7 @@ func TestRunTruncatesAtMaxHits(t *testing.T) {
 	mustWrite(t, dir, "a.txt", "needle needle needle\n")
 	mustWrite(t, dir, "b.txt", "needle needle needle\n")
 
-	res := Run(dir, []string{"a.txt", "b.txt"}, Options{Query: "needle", MaxHits: 3})
+	res := Run(context.Background(), dir, []string{"a.txt", "b.txt"}, Options{Query: "needle", MaxHits: 3})
 	if !res.Truncated {
 		t.Fatal("expected Truncated=true when MaxHits is reached")
 	}
@@ -168,7 +172,7 @@ func TestRunEmptyQueryIsANoOp(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir, "a.txt", "anything\n")
 
-	res := Run(dir, []string{"a.txt"}, Options{Query: ""})
+	res := Run(context.Background(), dir, []string{"a.txt"}, Options{Query: ""})
 	if res.Err != nil || len(res.Hits) != 0 || res.Scanned != 0 {
 		t.Fatalf("empty query: got %+v, want a no-op zero result", res)
 	}
@@ -181,11 +185,56 @@ func TestRunSkipsMissingFiles(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, dir, "here.txt", "needle\n")
 
-	res := Run(dir, []string{"gone.txt", "here.txt"}, Options{Query: "needle"})
+	res := Run(context.Background(), dir, []string{"gone.txt", "here.txt"}, Options{Query: "needle"})
 	if res.Err != nil {
 		t.Fatalf("unexpected error: %v", res.Err)
 	}
 	if len(res.Hits) != 1 || res.Hits[0].Path != "here.txt" {
 		t.Fatalf("hits = %+v, want exactly here.txt", res.Hits)
+	}
+}
+
+// searchCheckpoint exposes the next in-file cancellation check to the test.
+type searchCheckpoint struct {
+	context.Context
+	checks   int
+	scanning chan struct{}
+}
+
+// Err pauses at an in-file checkpoint so cancellation lands during the scan.
+func (c *searchCheckpoint) Err() error {
+	c.checks++
+	if c.checks == 4 {
+		close(c.scanning)
+		<-c.Done()
+	}
+	return c.Context.Err()
+}
+
+// TestRunCancelsDuringLargeFile ensures a partial hit is discarded when
+// cancellation lands after matching has already begun.
+func TestRunCancelsDuringLargeFile(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, dir, "large.txt", "needle\n"+strings.Repeat("line\n", 350_000))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	checkpoint := &searchCheckpoint{Context: ctx, scanning: make(chan struct{})}
+	results := make(chan Result, 1)
+	go func() {
+		results <- Run(checkpoint, dir, []string{"large.txt"}, Options{Query: "needle"})
+	}()
+	select {
+	case <-checkpoint.scanning:
+		cancel()
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan never reached the in-file cancellation checkpoint")
+	}
+	select {
+	case result := <-results:
+		if !errors.Is(result.Err, context.Canceled) || result.Hits != nil || result.Scanned != 1 {
+			t.Fatalf("cancelled search returned %+v", result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled scan did not return promptly")
 	}
 }

@@ -24,13 +24,25 @@
 
 package editor
 
-import "time"
+import (
+	"time"
+	"unsafe"
+)
 
 // maxUndoEntries caps the per-tab stack depth. 500 is generous enough
 // that typical editing sessions never hit the wall; once we do, the
 // oldest entry is dropped (FIFO) so the user can still undo a long
 // way back without unbounded memory growth.
 const maxUndoEntries = 500
+
+// undoHistoryBudgetBytes is applied independently to undo and redo. This
+// preserves recent steps in either direction without one stack evicting the
+// other. On 64-bit targets, 500 snapshots of 5,000 lines need about 40 MB
+// in string headers; 64 MiB leaves room for the original text of the newest
+// snapshot and incremental edits. undoOriginal is outside either stack.
+const undoHistoryBudgetBytes = 64 << 20
+
+const undoStringHeaderBytes = int64(unsafe.Sizeof(""))
 
 // undoCoalesceWindow is the inactivity gap that closes a coalescing
 // group. 500ms feels right — pause-and-think between words almost
@@ -65,10 +77,11 @@ const (
 // sitting a few lines too low. persist.go's persistedSnapshot deliberately
 // stays a separate type, so this field never touches the on-disk format.
 type snapshot struct {
-	Lines  []string
-	Cursor Position
-	Anchor Position
-	Marks  map[int]Mark
+	Lines         []string
+	Cursor        Position
+	Anchor        Position
+	Marks         map[int]Mark
+	retainedBytes int64
 }
 
 // captureSnapshot returns a deep copy of the current buffer state so a
@@ -130,16 +143,133 @@ func (t *Tab) pushUndo(group undoGroup) {
 		t.lastUndoAt = time.Now() // extend the window
 		return
 	}
-	snap := t.captureSnapshot()
-	t.undoStack = append(t.undoStack, snap)
-	if len(t.undoStack) > maxUndoEntries {
-		// Drop the oldest entry. Keep the original snapshot intact —
-		// it lives in undoOriginal, not the stack.
-		t.undoStack = t.undoStack[1:]
-	}
+	t.undoStack = appendHistory(t.undoStack, t.captureSnapshot())
 	t.redoStack = nil
 	t.lastUndoGroup = group
 	t.lastUndoAt = time.Now()
+}
+
+// snapshotBytes charges the snapshot record, the backing array of string
+// headers, and len(line) for every line whose exact byte span is absent from
+// the next-newer entry in stack order. The newest entry pays for all text.
+// This is an estimate: it excludes mark maps, allocator rounding, and bytes
+// outside line spans in larger backing strings. It can count a span again
+// when it is shared only with a non-neighbour or repeated within a snapshot.
+func snapshotBytes(s snapshot, newer []string) int64 {
+	bytes := int64(unsafe.Sizeof(s)) + int64(cap(s.Lines))*undoStringHeaderBytes
+	lines := s.Lines
+	fullNeighbour := newer
+	// Skip aligned shared spans first so inserting or deleting a line in
+	// a large buffer usually needs no allocation for tracking text.
+	for len(lines) > 0 && len(newer) > 0 && sameLineStorage(lines[0], newer[0]) {
+		lines = lines[1:]
+		newer = newer[1:]
+	}
+	for len(lines) > 0 && len(newer) > 0 && sameLineStorage(lines[len(lines)-1], newer[len(newer)-1]) {
+		lines = lines[:len(lines)-1]
+		newer = newer[:len(newer)-1]
+	}
+	if len(lines) == 0 {
+		return bytes
+	}
+	if len(lines) == 1 {
+		for _, line := range fullNeighbour {
+			if sameLineStorage(lines[0], line) {
+				return bytes
+			}
+		}
+		return bytes + int64(len(lines[0]))
+	}
+	if len(fullNeighbour) == 0 {
+		for _, line := range lines {
+			bytes += int64(len(line))
+		}
+		return bytes
+	}
+	type span struct {
+		start *byte
+		size  int
+	}
+	shared := make(map[span]struct{}, len(fullNeighbour))
+	for _, line := range fullNeighbour {
+		shared[span{unsafe.StringData(line), len(line)}] = struct{}{}
+	}
+	for _, line := range lines {
+		if _, ok := shared[span{unsafe.StringData(line), len(line)}]; !ok {
+			bytes += int64(len(line))
+		}
+	}
+	return bytes
+}
+
+// sameLineStorage detects aliasing, including when text has moved to a
+// different line. Equal text alone can still occupy separate allocations.
+func sameLineStorage(a, b string) bool {
+	return len(a) == len(b) && (len(a) == 0 || unsafe.StringData(a) == unsafe.StringData(b))
+}
+
+// measureRestoredHistory initializes estimates on first use after loading
+// a checkpoint. Persisted snapshots deliberately carry no memory metadata.
+func measureRestoredHistory(stack []snapshot) {
+	if len(stack) == 0 || stack[len(stack)-1].retainedBytes != 0 {
+		return
+	}
+	var newer []string
+	for i := len(stack) - 1; i >= 0; i-- {
+		stack[i].retainedBytes = snapshotBytes(stack[i], newer)
+		newer = stack[i].Lines
+	}
+}
+
+// historyBytes totals the cached estimates of the entries still retained.
+func historyBytes(stack []snapshot) int64 {
+	var total int64
+	for _, s := range stack {
+		total += s.retainedBytes
+	}
+	return total
+}
+
+// trimHistory evicts from the oldest end, retaining one recovery step
+// even if a single snapshot exceeds the budget by itself.
+func trimHistory(stack []snapshot) []snapshot {
+	total := historyBytes(stack)
+	drop := 0
+	for len(stack)-drop > 1 && (len(stack)-drop > maxUndoEntries || total > undoHistoryBudgetBytes) {
+		total -= stack[drop].retainedBytes
+		drop++
+	}
+	// Slicing alone would keep pointers to evicted snapshots in the stack
+	// backing array, keeping their line arrays and text alive.
+	clear(stack[:drop])
+	return stack[drop:]
+}
+
+// appendHistory measures the new entry and discounts the text that its
+// predecessor now shares with it before trimming the stack.
+func appendHistory(stack []snapshot, s snapshot) []snapshot {
+	measureRestoredHistory(stack)
+	if len(stack) > 0 {
+		last := &stack[len(stack)-1]
+		last.retainedBytes = snapshotBytes(*last, s.Lines)
+	}
+	s.retainedBytes = snapshotBytes(s, nil)
+	return trimHistory(append(stack, s))
+}
+
+// popHistory removes the newest snapshot and transfers responsibility
+// for shared text to the entry it previously covered.
+func popHistory(stack []snapshot) ([]snapshot, snapshot) {
+	measureRestoredHistory(stack)
+	last := len(stack) - 1
+	s := stack[last]
+	stack[last] = snapshot{}
+	stack = stack[:last]
+	if last > 0 {
+		head := &stack[last-1]
+		head.retainedBytes = snapshotBytes(*head, nil)
+	}
+	return trimHistory(stack), s
 }
 
 // canCoalesce reports whether a pending push of the given group should
@@ -199,12 +329,9 @@ func (t *Tab) Undo() bool {
 	if len(t.undoStack) == 0 {
 		return false
 	}
-	current := t.captureSnapshot()
-	t.redoStack = append(t.redoStack, current)
-
-	last := len(t.undoStack) - 1
-	prev := t.undoStack[last]
-	t.undoStack = t.undoStack[:last]
+	t.redoStack = appendHistory(t.redoStack, t.captureSnapshot())
+	var prev snapshot
+	t.undoStack, prev = popHistory(t.undoStack)
 
 	t.applySnapshot(prev)
 	t.Dirty = t.CanRevert()
@@ -218,12 +345,9 @@ func (t *Tab) Redo() bool {
 	if len(t.redoStack) == 0 {
 		return false
 	}
-	current := t.captureSnapshot()
-	t.undoStack = append(t.undoStack, current)
-
-	last := len(t.redoStack) - 1
-	next := t.redoStack[last]
-	t.redoStack = t.redoStack[:last]
+	t.undoStack = appendHistory(t.undoStack, t.captureSnapshot())
+	var next snapshot
+	t.redoStack, next = popHistory(t.redoStack)
 
 	t.applySnapshot(next)
 	t.Dirty = t.CanRevert()
@@ -240,11 +364,7 @@ func (t *Tab) RevertFile() bool {
 	if !t.CanRevert() {
 		return false
 	}
-	current := t.captureSnapshot()
-	t.undoStack = append(t.undoStack, current)
-	if len(t.undoStack) > maxUndoEntries {
-		t.undoStack = t.undoStack[1:]
-	}
+	t.undoStack = appendHistory(t.undoStack, t.captureSnapshot())
 	t.redoStack = nil
 	t.applySnapshot(t.undoOriginal)
 	t.Dirty = t.CanRevert() // false now — buffer matches original

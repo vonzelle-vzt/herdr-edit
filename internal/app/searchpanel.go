@@ -41,6 +41,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -48,18 +49,40 @@ import (
 	"github.com/cloudmanic/spice-edit/internal/search"
 )
 
+// workspaceSearch identifies a submission even when the query matches an
+// earlier request. Only the UI installs or clears the active request.
+type workspaceSearch struct {
+	cancel context.CancelFunc
+}
+
+// runWorkspaceScan lets tests hold a scan open until its context is cancelled.
+var runWorkspaceScan = search.Run
+
 // searchResultsEvent delivers a completed workspace scan onto the tcell
 // event queue. opts is carried alongside res so the header can describe
 // exactly what was searched under, even though the scan may finish well
 // after the user has moved on to something else.
 type searchResultsEvent struct {
-	res  search.Result
-	opts search.Options
-	when time.Time
+	request *workspaceSearch
+	res     search.Result
+	opts    search.Options
+	when    time.Time
 }
 
 // When satisfies the tcell.Event interface.
 func (e *searchResultsEvent) When() time.Time { return e.when }
+
+// apply installs results only if the submission is still current.
+func (e *searchResultsEvent) apply(a *App) {
+	if e.request == nil || e.request != a.life.workspaceSearch {
+		return
+	}
+	a.cancelWorkspaceSearch()
+	a.showSearchResults(e)
+}
+
+// handleSearchResults bridges the existing search event case to apply.
+func (a *App) handleSearchResults(e *searchResultsEvent) { e.apply(a) }
 
 // menuSearchInFiles prompts for a query and kicks off a workspace-wide
 // scan. Bound to Esc F and to a menu row. Options are inherited from the
@@ -111,19 +134,36 @@ func (a *App) startWorkspaceSearch(query string, opts search.Options) {
 	opts.Query = query
 	root := a.rootDir
 	files := a.finder.Paths()
+	a.cancelWorkspaceSearch()
+	ctx, cancel := context.WithCancel(context.Background())
+	request := &workspaceSearch{cancel: cancel}
+	a.life.workspaceSearch = request
+	done := a.trackJob()
+	scan := runWorkspaceScan
 	go func() {
-		res := search.Run(root, files, opts)
-		a.post(&searchResultsEvent{res: res, opts: opts, when: time.Now()})
+		defer done()
+		res := scan(ctx, root, files, opts)
+		if ctx.Err() == nil {
+			a.post(&searchResultsEvent{request: request, res: res, opts: opts, when: time.Now()})
+		}
 	}()
 	a.flash("Searching \"" + query + "\"…")
 }
 
-// handleSearchResults reacts to a completed scan: a compile error is
+// cancelWorkspaceSearch stops the scan and invalidates any result already queued.
+func (a *App) cancelWorkspaceSearch() {
+	if request := a.life.workspaceSearch; request != nil {
+		request.cancel()
+		a.life.workspaceSearch = nil
+	}
+}
+
+// showSearchResults reacts to a completed scan: a compile error is
 // flashed distinctly from "no matches" (see search.Result.Err's doc
 // comment for why that distinction is load-bearing), a genuinely empty
 // result is flashed rather than opening an empty tab, and otherwise the
 // hits become a synthetic tab.
-func (a *App) handleSearchResults(e *searchResultsEvent) {
+func (a *App) showSearchResults(e *searchResultsEvent) {
 	if e.res.Err != nil {
 		a.flash("Search error: " + e.res.Err.Error())
 		return
