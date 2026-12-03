@@ -36,10 +36,8 @@
 //     back through a source-map layer; a line number that happens to agree is
 //     exactly the assumption that would carry over from the node oracle
 //     unexamined.
-//   - 🔴 NO REAL CHROME PROFILE. js-debug's chrome default is `userDataDir: true`,
-//     which means a fresh temp profile — verified in the bundle. Pointing at the
-//     developer's own profile would make running the test suite interfere with
-//     the browser they are using. Nothing here sets the key.
+//   - 🔴 NO REAL CHROME PROFILE. Each run launches Chrome with a profile
+//     inside the test fixture directory. It cannot reuse an existing browser.
 //
 // 🔴 THE ANTI-SKIP GATE, identical to the other three live files'. These skip
 // when no Chrome or no js-debug can be found so a fresh clone stays green, and
@@ -202,10 +200,10 @@ func chromeLaunchConfig(adapter Adapter, root, url, chrome string) map[string]in
 
 	cfg["runtimeExecutable"] = chrome
 	cfg["runtimeArgs"] = chromeRuntimeArgs
-	// 🔴 No userDataDir. js-debug's chrome default is `userDataDir: true`,
-	// meaning a fresh temporary profile — verified in the installed bundle. That
-	// default is exactly what makes running this suite safe on a machine whose
-	// owner has Chrome open.
+	cfg["userDataDir"] = filepath.Join(root, "chrome-profile")
+	// js-debug defaults to a 10-second launch deadline, including attachment
+	// to the first page. A cold browser on a loaded runner can exceed it.
+	cfg["timeout"] = (30 * time.Second).Milliseconds()
 	return cfg
 }
 
