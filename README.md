@@ -508,10 +508,12 @@ Everything that drives a running editor from outside goes through files in
 | `herdr-edit --debug frames` | The paused frames, as JSON. |
 | `herdr-edit --capabilities` | One JSON object: `capabilitiesSchema`, `version`, `verbs`, `openAt`, `startFile`, `startConfig`, `debugSessionSchema`, `vizSchema`, `liveEditors`. Side-effect free. Gate new consumer features on it, never on a version string. |
 
-**Exit codes.** `0` means the request was **queued** while at least one live editor was registered:
-it is *not* a confirmation that anything opened. `1` means it failed. `3` means it was written but no
-editor was registered; an `--open-at` is picked up by the next editor started, a `--debug` request is
-not.
+**Exit codes.** `0` means the request was **queued** while a live editor that can claim it was
+registered: it is *not* a confirmation that anything opened. For a request that names a file, that
+means an editor whose project root contains the file; for one with no file, any live editor. `1`
+means it failed. `3` means it was written but no such editor was registered, either because none is
+running or because the ones running are open on other projects, and stderr says which. After a `3`,
+an `--open-at` is picked up by the next editor started in that project; a `--debug` request is not.
 
 **Who receives a request.** Requests are a broadcast. Each editor claims only paths inside its own
 root (symlinks resolved on both sides), and that includes a `start` while a session is paused, so a
