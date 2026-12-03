@@ -395,7 +395,8 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 			width := RuneVisualWidth(r, visual)
 
 			st := bgStyle
-			if runeIdx < len(styles) {
+			// A nil row is intentionally unhighlighted.
+			if styles != nil && runeIdx < len(styles) {
 				st = styles[runeIdx]
 			}
 			st = st.Background(lineBg)

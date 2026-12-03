@@ -1015,7 +1015,8 @@ func (t *Tab) Render(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 				// for tabs); padding cells for a multi-cell tab show a
 				// space so the trailing tab area still gets the right bg.
 				st := bgStyle
-				if runeIdx < len(styles) {
+				// A nil row is intentionally unhighlighted.
+				if styles != nil && runeIdx < len(styles) {
 					st = styles[runeIdx]
 				}
 				st = st.Background(lineBg)

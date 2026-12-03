@@ -8,7 +8,9 @@
 package editor
 
 import (
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -20,7 +22,7 @@ import (
 // Highlight tokenises src using a Chroma lexer chosen by filename (falling
 // back to content-based detection, then to a plain-text lexer) and returns a
 // per-line slice of styles parallel to the buffer's lines: styles[i][j] is
-// the style for rune j on line i.
+// the style for rune j on line i. Unhighlighted lines have nil rows.
 //
 // Returning a per-rune style grid keeps the renderer simple — it just looks
 // up the style for each cell it draws — at the cost of some memory.
@@ -43,6 +45,31 @@ func Highlight(filename, src string, t theme.Theme) [][]tcell.Style {
 // mis-colours.
 const highlightLeadLines = 256
 
+// maxHighlightedLineRunes bounds lexer work and style allocation for a single line.
+const maxHighlightedLineRunes = 4096
+
+// highlightInput leaves over-limit lines blank to preserve lexer row numbers.
+// The contents of a skipped line do not contribute to multiline lexer state.
+func highlightInput(lines []string) string {
+	input := lines
+	copied := false
+	for i, line := range lines {
+		if len(line) <= maxHighlightedLineRunes {
+			continue
+		}
+		if len(line) <= maxHighlightedLineRunes*utf8.UTFMax &&
+			utf8.RuneCountInString(line) <= maxHighlightedLineRunes {
+			continue
+		}
+		if !copied {
+			input = slices.Clone(lines)
+			copied = true
+		}
+		input[i] = ""
+	}
+	return strings.Join(input, "\n")
+}
+
 // HighlightVisible returns a style grid for the current viewport. Only
 // visible rows are kept in the output so keystroke cost follows terminal
 // height, not file size. To stay correct inside multi-line comments and
@@ -60,7 +87,7 @@ func HighlightVisible(filename string, lines []string, startLine, height int, t 
 		return styles
 	}
 	leadStart, leadEnd := leadWindow(len(lines), startLine, endLine)
-	src := strings.Join(lines[leadStart:leadEnd], "\n")
+	src := highlightInput(lines[leadStart:leadEnd])
 	lexer, _ := resolveLexer(filename, src)
 	leadStyles := highlightWithLexer(lexer, src, t)
 	fillViewport(styles, leadStyles, leadStart, startLine, endLine)
@@ -132,6 +159,7 @@ func resolveLexer(filename, src string) (lexer chroma.Lexer, byName bool) {
 
 // highlightSource tokenises src and returns one style row per source line.
 func highlightSource(filename, src string, t theme.Theme) [][]tcell.Style {
+	src = highlightInput(strings.Split(src, "\n"))
 	lexer, _ := resolveLexer(filename, src)
 	return highlightWithLexer(lexer, src, t)
 }
@@ -194,7 +222,7 @@ func (t *Tab) refreshStyles(h int, th theme.Theme) {
 
 	if ok && !t.canReuseLead(key, th, len(lines), start, end) {
 		leadStart, leadEnd := leadWindow(len(lines), start, end)
-		src := strings.Join(lines[leadStart:leadEnd], "\n")
+		src := highlightInput(lines[leadStart:leadEnd])
 		lexer := t.lexerFor(key, src)
 		t.hlLead = highlightWithLexer(lexer, src, th)
 		t.hlLeadStart, t.hlLeadEnd = leadStart, leadEnd
@@ -264,8 +292,10 @@ func (t *Tab) lexerFor(key, src string) chroma.Lexer {
 func baseStyleGrid(lines []string, base tcell.Style) [][]tcell.Style {
 	styles := make([][]tcell.Style, len(lines))
 	for i, ln := range lines {
-		runes := []rune(ln)
-		row := make([]tcell.Style, len(runes))
+		if ln == "" {
+			continue
+		}
+		row := make([]tcell.Style, utf8.RuneCountInString(ln))
 		for j := range row {
 			row[j] = base
 		}
