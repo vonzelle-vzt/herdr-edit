@@ -24,8 +24,8 @@
 //
 // 🔴 What this registry does NOT give you: a consumption acknowledgement, or a
 // choice of WHICH editor takes a request. Requests are a broadcast; each editor
-// claims only paths inside its own root (withinRoot). Exit 0 from a handoff
-// therefore means "queued while a live editor was registered" — never "opened".
+// claims only paths inside its own root. Exit 0 from a handoff means that the
+// request was queued while an eligible live editor was registered.
 package state
 
 import (
@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,4 +219,30 @@ func pruneEditors() {
 			_ = os.Remove(e.path)
 		}
 	}
+}
+
+// RootContains reports whether path belongs to root after resolving symlinks
+// on both sides. An empty root accepts any path.
+func RootContains(root, path string) bool {
+	if root == "" {
+		return true
+	}
+	rel, err := filepath.Rel(resolveForCompare(root), resolveForCompare(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveForCompare returns path with symlinks resolved. When the path does not
+// exist yet it resolves the deepest existing parent and re-appends the rest; if
+// nothing resolves it falls back to the cleaned path.
+func resolveForCompare(path string) string {
+	path = filepath.Clean(path)
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	dir, base := filepath.Split(path)
+	dir = filepath.Clean(dir)
+	if dir == path || dir == "." {
+		return path
+	}
+	return filepath.Join(resolveForCompare(dir), base)
 }

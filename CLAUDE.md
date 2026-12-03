@@ -545,14 +545,11 @@ is quarantined rather than threaded through the old one.
 Panels and vzt-orca-flow drive the editor through files in `$XDG_STATE_HOME/spiceedit`.
 Each rule below shipped broken at least once, and none of the failures logs anything.
 
-- 🔴 **Exit 0 from `--open-at` / `--debug` means QUEUED, never "opened".** The CLI exits 0
-  when the request was written while at least one live editor was registered, and **3**
-  when none was. There is no consumption acknowledgement and no choice of which editor takes
-  it: requests are a broadcast, and each editor claims only paths inside its own root
-  (`withinRoot`, which resolves symlinks on both sides). Copy in any consumer says "sent" or
-  "queued". `TestHandoffExitZeroMeansQueuedNotOpened` pins it. On exit 3 the two kinds
-  DIFFER: the next editor started replays an `--open-at`, but never a `--debug` request,
-  because `debugRequestFloor` exists precisely so a stale `stop` cannot fire.
+- 🔴 **Exit 0 from `--open-at` / `--debug` means QUEUED.** A file-scoped request exits 0
+  when a live editor's registered root contains the file after symlink resolution, and a
+  request without a file exits 0 when any live editor is registered. With exit 3, a later
+  editor in the project can pick up an open request, while `debugRequestFloor` makes it ignore
+  the earlier debug request.
 - 🔴 **The liveness registry (`internal/state/editors.go`) needs a live pid AND a fresh
   beat.** A pid alone believes a crashed editor once the OS recycles its pid. The beat rides
   the 10s tree tick (`beatEditor` in the `treeRefreshEvent` case). Reads never mutate the

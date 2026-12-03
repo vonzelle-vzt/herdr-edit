@@ -1730,40 +1730,8 @@ func (a *App) toggleBreakpointAt(file string, line int) {
 	a.menuToggleBreakpoint()
 }
 
-// withinRoot reports whether path lies inside the project this editor was
-// opened on. Shared by consumeOpenRequest and toggleBreakpointAt because both
-// request files are GLOBAL — one editor per project, one file for all of them —
-// so each has to decide whether a request is addressed to it. Two copies of the
-// rule would drift into two different answers to "is this mine".
-//
-// 🔴 Both sides are symlink-RESOLVED for the comparison. The editor's root is
-// filepath.Abs, not EvalSymlinks, so a request written through the other spelling
-// of the same directory (/tmp vs /private/tmp, a symlinked checkout) was
-// "outside" a project it was plainly inside — consumed and silently ignored.
-// Only the comparison resolves; the displayed root is unchanged.
-func (a *App) withinRoot(path string) bool {
-	if a.rootDir == "" {
-		return true
-	}
-	rel, err := filepath.Rel(resolveForCompare(a.rootDir), resolveForCompare(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// resolveForCompare returns path with symlinks resolved. When the path does not
-// exist yet it resolves the deepest existing parent and re-appends the rest; if
-// nothing resolves it falls back to the cleaned path.
-func resolveForCompare(path string) string {
-	path = filepath.Clean(path)
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		return r
-	}
-	dir, base := filepath.Split(path)
-	dir = filepath.Clean(dir)
-	if dir == path || dir == "." {
-		return path
-	}
-	return filepath.Join(resolveForCompare(dir), base)
-}
+// withinRoot reports whether this editor can claim a file-scoped request.
+func (a *App) withinRoot(path string) bool { return state.RootContains(a.rootDir, path) }
 
 // remoteDebugStart honours a "start" from the CLI/panel. Unlike F5 it can never
 // ask a question — there is nobody at the keyboard — so it opens the requested

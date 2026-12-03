@@ -290,19 +290,22 @@ func printCapabilities(w io.Writer) error {
 	return json.NewEncoder(w).Encode(currentCapabilities())
 }
 
-// handoffStatus is the exit status for a request that has just been written:
-// 0 when some running editor is registered to pick it up, exitNoEditor (with an
-// explanation on errw) when none is. Truthful, because a bare 0 would tell a
-// caller the request landed when it is only sitting in a file.
-//
-// The two request kinds differ in what happens next, and the message must say
-// which. An open-request IS picked up by the next editor started (lastOpenSeq
-// starts at zero). A debug request is NOT: an editor ignores any debug request
-// older than its own start (debugRequestFloor), so a stale "stop" or "start"
-// cannot fire into a session nobody asked for.
-func handoffStatus(errw io.Writer, kind handoffKind) int {
-	if len(state.LiveEditors()) > 0 {
-		return 0
+// handoffStatus reports whether a live editor is eligible for the queued request.
+func handoffStatus(errw io.Writer, kind handoffKind, file string) int {
+	editors := state.LiveEditors()
+	for _, info := range editors {
+		if file == "" || state.RootContains(info.Root, file) {
+			return 0
+		}
+	}
+	if len(editors) > 0 {
+		fmt.Fprintf(errw, "herdr-edit: %d editor(s) running, none is open on a project containing %s; ", len(editors), file)
+		if kind == handoffDebug {
+			fmt.Fprintln(errw, "an editor started later will ignore the debug request, so start the editor in that project first and resend")
+		} else {
+			fmt.Fprintln(errw, "the next editor started in that project picks it up")
+		}
+		return exitNoEditor
 	}
 	switch kind {
 	case handoffDebug:
@@ -392,7 +395,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "herdr-edit:", err)
 			os.Exit(1)
 		}
-		os.Exit(handoffStatus(os.Stderr, handoffOpen))
+		os.Exit(handoffStatus(os.Stderr, handoffOpen, abs))
 	case actionDebug:
 		if res.DebugQuery != nil {
 			os.Exit(runDebugQuery(*res.DebugQuery))
@@ -431,7 +434,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "herdr-edit:", werr)
 			os.Exit(1)
 		}
-		os.Exit(handoffStatus(os.Stderr, handoffDebug))
+		os.Exit(handoffStatus(os.Stderr, handoffDebug, abs))
 	}
 
 	// Single-file mode: when the user invoked `spiceedit somefile.md`,
