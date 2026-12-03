@@ -546,13 +546,19 @@ Panels and vzt-orca-flow drive the editor through files in `$XDG_STATE_HOME/spic
 Each rule below shipped broken at least once, and none of the failures logs anything.
 
 - 🔴 **Exit 0 from `--open-at` / `--debug` means QUEUED, never "opened".** The CLI exits 0
-  when the request was written while at least one live editor was registered, and **3**
-  when none was. There is no consumption acknowledgement and no choice of which editor takes
-  it: requests are a broadcast, and each editor claims only paths inside its own root
-  (`withinRoot`, which resolves symlinks on both sides). Copy in any consumer says "sent" or
-  "queued". `TestHandoffExitZeroMeansQueuedNotOpened` pins it. On exit 3 the two kinds
-  DIFFER: the next editor started replays an `--open-at`, but never a `--debug` request,
-  because `debugRequestFloor` exists precisely so a stale `stop` cannot fire.
+  when the request was written while a live editor that can CLAIM it was registered, and
+  **3** otherwise. For a request that names a file, "can claim" means the editor's registered
+  root contains the file (`state.RootContains`, which resolves symlinks on both sides and is
+  the same function `App.withinRoot` calls); for a request with no file, any live editor
+  counts. It used to be any live editor for both, so a project-B file exited 0 while only a
+  project-A editor was running and the Review panel said it had opened. Exit 3 therefore has
+  two causes — no editor at all, or editors running and none covering the file — and stderr
+  says which. There is still no consumption acknowledgement and no choice of which editor
+  takes it: requests are a broadcast. Copy in any consumer says "sent" or "queued".
+  `TestHandoffExitZeroMeansQueuedNotOpened` and `TestFileScopedHandoffRequiresCoveringEditor`
+  pin it. On exit 3 the two kinds DIFFER: the next editor started in that project replays an
+  `--open-at`, but never a `--debug` request, because `debugRequestFloor` exists precisely so
+  a stale `stop` cannot fire.
 - 🔴 **The liveness registry (`internal/state/editors.go`) needs a live pid AND a fresh
   beat.** A pid alone believes a crashed editor once the OS recycles its pid. The beat rides
   the 10s tree tick (`beatEditor` in the `treeRefreshEvent` case). Reads never mutate the

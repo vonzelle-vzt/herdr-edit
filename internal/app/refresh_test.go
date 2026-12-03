@@ -355,3 +355,56 @@ func TestRefreshWithoutScreenAppliesInline(t *testing.T) {
 		t.Fatal("inFlight must be clear after an inline refresh")
 	}
 }
+
+// TestSavePostsGitRefresh checks that saving schedules git and re-focusing does not probe it.
+func TestSavePostsGitRefresh(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(path, []byte("content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t, root)
+	a.openFile(path)
+	git := &fakeGit{reply: repoReply(a.rootDir, "", "", "", "")}
+	installFakeGit(t, git)
+	a.openFile(path)
+	if calls := git.count(""); calls != 0 {
+		t.Errorf("re-focusing an open file ran git %d times", calls)
+	}
+	if !a.saveTabAt(a.activeTab) {
+		t.Fatal("save failed")
+	}
+	if !a.refresh.inFlight.Load() {
+		t.Fatal("save returned without a background refresh in flight")
+	}
+	defer a.life.jobs.Wait()
+	pumpRefresh(t, a)
+	if calls := git.count("status"); calls != 1 {
+		t.Fatalf("save ran git status %d times, want one background invocation", calls)
+	}
+}
+
+// TestSaveAndClosePostsGitRefresh checks that the menu's direct save also schedules git.
+func TestSaveAndClosePostsGitRefresh(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(path, []byte("content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := newTestApp(t, root)
+	a.openFile(path)
+	git := &fakeGit{reply: repoReply(a.rootDir, "", "", "", "")}
+	installFakeGit(t, git)
+	a.menuSaveAndClose()
+	if a.activeTabPtr() != nil {
+		t.Error("tab stayed open after the save")
+	}
+	if !a.refresh.inFlight.Load() {
+		t.Fatal("save and close returned without a background refresh in flight")
+	}
+	defer a.life.jobs.Wait()
+	pumpRefresh(t, a)
+	if calls := git.count("status"); calls != 1 {
+		t.Fatalf("save and close ran git status %d times, want one background invocation", calls)
+	}
+}

@@ -375,7 +375,7 @@ func TestCapabilitiesDocument(t *testing.T) {
 func TestHandoffStatusIsTruthful(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var errw strings.Builder
-	if got := handoffStatus(&errw, handoffOpen); got != exitNoEditor || exitNoEditor != 3 {
+	if got := handoffStatus(&errw, handoffOpen, ""); got != exitNoEditor || exitNoEditor != 3 {
 		t.Fatalf("no editor: status %d, want 3", got)
 	}
 	if !strings.Contains(errw.String(), "request queued, but no running editor is registered") ||
@@ -388,7 +388,7 @@ func TestHandoffStatusIsTruthful(t *testing.T) {
 	}
 	defer unreg()
 	errw.Reset()
-	if got := handoffStatus(&errw, handoffOpen); got != 0 || errw.Len() != 0 {
+	if got := handoffStatus(&errw, handoffOpen, ""); got != 0 || errw.Len() != 0 {
 		t.Errorf("with an editor: status %d, stderr %q", got, errw.String())
 	}
 }
@@ -415,19 +415,20 @@ func TestCapabilitiesTouchesNoState(t *testing.T) {
 // TestHandoffExitZeroMeansQueuedNotOpened pins the semantics callers rely on:
 // with a live editor registered that never consumes anything, the handoff
 // still exits 0 and the request is left QUEUED on disk. Exit 0 is "queued while
-// an editor was registered", never "opened" — there is no consumption ack.
+// a covering editor was registered", never "opened" — there is no consumption ack.
 func TestHandoffExitZeroMeansQueuedNotOpened(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	unreg, err := state.RegisterEditor(t.TempDir()) // registered, never polls
+	root := t.TempDir()
+	unreg, err := state.RegisterEditor(root) // registered, never polls
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unreg()
-	target := filepath.Join(t.TempDir(), "x.go")
+	target := filepath.Join(root, "x.go")
 	if err := state.WriteOpenRequest(target, 3, 1); err != nil {
 		t.Fatal(err)
 	}
-	if got := handoffStatus(io.Discard, handoffOpen); got != 0 {
+	if got := handoffStatus(io.Discard, handoffOpen, target); got != 0 {
 		t.Fatalf("status %d with a live editor registered, want 0", got)
 	}
 	req, ok := state.ReadOpenRequest()
@@ -443,11 +444,76 @@ func TestHandoffExitZeroMeansQueuedNotOpened(t *testing.T) {
 func TestDebugHandoffDoesNotPromiseReplay(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var errw strings.Builder
-	if got := handoffStatus(&errw, handoffDebug); got != exitNoEditor {
+	if got := handoffStatus(&errw, handoffDebug, ""); got != exitNoEditor {
 		t.Fatalf("status %d, want %d", got, exitNoEditor)
 	}
 	msg := errw.String()
 	if strings.Contains(msg, "picks it up") || !strings.Contains(msg, "ignores it") {
 		t.Errorf("debug exit-3 message promises a replay that never happens: %q", msg)
+	}
+}
+
+// TestFileScopedHandoffRequiresCoveringEditor checks routing and the replay message for each request kind.
+func TestFileScopedHandoffRequiresCoveringEditor(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	target := filepath.Join(root, "file.go")
+	unregister, err := state.RegisterEditor(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
+	for _, tc := range []struct {
+		kind   handoffKind
+		replay string
+	}{
+		{handoffOpen, "the next editor started in that project picks it up"},
+		{handoffDebug, "start the editor in that project first and resend"},
+	} {
+		var stderr strings.Builder
+		if got := handoffStatus(&stderr, tc.kind, target); got != exitNoEditor {
+			t.Errorf("unrelated editor, kind %d: exit %d, want %d", tc.kind, got, exitNoEditor)
+		}
+		if msg := stderr.String(); !strings.Contains(msg, "1 editor(s) running, none is open on a project containing "+target) || !strings.Contains(msg, tc.replay) {
+			t.Errorf("unrelated editor, kind %d: unexpected stderr %q", tc.kind, msg)
+		}
+	}
+	unregister()
+	link := filepath.Join(t.TempDir(), "linked-root")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	unregisterLink, err := state.RegisterEditor(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregisterLink()
+	for _, kind := range []handoffKind{handoffOpen, handoffDebug} {
+		var stderr strings.Builder
+		if got := handoffStatus(&stderr, kind, target); got != 0 || stderr.Len() != 0 {
+			t.Errorf("covering editor, kind %d: exit %d, stderr %q", kind, got, stderr.String())
+		}
+	}
+}
+
+// TestQuietGitLocksExportsTheVariable pins the fix for the editor's 10s
+// `git status` taking index.lock under an agent committing in the next pane:
+// the process must export GIT_OPTIONAL_LOCKS=0 so every git child inherits it.
+func TestQuietGitLocksExportsTheVariable(t *testing.T) {
+	t.Setenv("GIT_OPTIONAL_LOCKS", "")
+	os.Unsetenv("GIT_OPTIONAL_LOCKS")
+	quietGitLocks()
+	if got := os.Getenv("GIT_OPTIONAL_LOCKS"); got != "0" {
+		t.Fatalf("GIT_OPTIONAL_LOCKS = %q, want \"0\"", got)
+	}
+}
+
+// TestQuietGitLocksKeepsTheUsersChoice pins that a value the user exported
+// themselves is not overwritten — the editor supplies a default, not a policy.
+func TestQuietGitLocksKeepsTheUsersChoice(t *testing.T) {
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	quietGitLocks()
+	if got := os.Getenv("GIT_OPTIONAL_LOCKS"); got != "1" {
+		t.Fatalf("GIT_OPTIONAL_LOCKS = %q, want the user's \"1\"", got)
 	}
 }

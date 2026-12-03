@@ -3791,40 +3791,6 @@ func TestRemoteStartHonoursTheRequestedFile(t *testing.T) {
 	}
 }
 
-// TestWithinRootResolvesSymlinks pins that a request spelled through a symlink
-// to the project (or the project reached through one) is still "inside". The
-// root is filepath.Abs, not symlink-resolved, so a plain Rel check consumed such
-// a request and silently ignored it.
-func TestWithinRootResolvesSymlinks(t *testing.T) {
-	real, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(real, "main.go")
-	if err := os.WriteFile(file, []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	a := newTestApp(t, link) // root displayed as the symlink
-	if !a.withinRoot(file) {
-		t.Error("real path of a file in a symlinked root was judged outside the project")
-	}
-	if !a.withinRoot(filepath.Join(real, "not-yet.go")) {
-		t.Error("a not-yet-existing file under the root was judged outside")
-	}
-	b := newTestApp(t, real)
-	if !b.withinRoot(filepath.Join(link, "main.go")) {
-		t.Error("symlinked path to a file in the real root was judged outside the project")
-	}
-	if b.withinRoot(filepath.Join(t.TempDir(), "x.go")) || b.withinRoot(filepath.Join(real, "..", "x.go")) {
-		t.Error("a genuinely outside path was judged inside")
-	}
-}
-
 // TestRemoteStartForAnotherProjectDoesNotResumeAPausedSession pins the
 // broadcast guard on the continue path. Debug requests reach every running
 // editor, and a remote start with a FILE is how a caller aims at one project.

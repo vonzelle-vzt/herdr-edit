@@ -31,6 +31,7 @@ import (
 	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/filetree"
 	"github.com/cloudmanic/spice-edit/internal/finder"
+	"github.com/cloudmanic/spice-edit/internal/lsp"
 )
 
 // runGit runs `git -C dir args...` and returns its stdout. It is a variable so tests can count and
@@ -65,12 +66,13 @@ type refreshResultEvent struct {
 	treeRoot string
 	tabs     []refreshTabSnap
 
-	status   gitStatus
-	snap     *filetree.IgnoreSnapshot
-	lsOK     bool
-	paths    []string
-	unmerged map[string]bool
-	lines    []map[int]editor.GitLineChange
+	lspAvailable bool
+	status       gitStatus
+	snap         *filetree.IgnoreSnapshot
+	lsOK         bool
+	paths        []string
+	unmerged     map[string]bool
+	lines        []map[int]editor.GitLineChange
 }
 
 // When satisfies the tcell.Event interface.
@@ -98,17 +100,17 @@ func (a *App) startGitRefresh() {
 	wantIgnore := a.tree != nil && a.tree.IgnoringGitignore()
 	wantIndex := a.tree != nil && a.finder != nil
 
-	scr := a.screen
+	scr, manager := a.screen, a.lsp
 	if scr == nil {
 		// No event queue to post to (a bare App): do the work inline so the refresh still happens.
-		job.compute(wantIgnore, wantIndex)
+		job.compute(wantIgnore, wantIndex, manager)
 		job.apply(a)
 		return
 	}
 	done := a.trackJob()
 	go func() {
 		defer done()
-		job.compute(wantIgnore, wantIndex)
+		job.compute(wantIgnore, wantIndex, manager)
 		job.when = time.Now()
 		if err := scr.PostEvent(job); err != nil {
 			// Queue full or screen finalised: nobody will ever apply this, and leaving inFlight set
@@ -118,9 +120,12 @@ func (a *App) startGitRefresh() {
 	}()
 }
 
-// compute runs every git command for one refresh and stores the results on e. It runs on the job
+// compute probes language server availability and runs the git commands for one refresh. It runs on the job
 // goroutine and so must touch only e's own fields and the copied snapshot — never the App or a Tab.
-func (e *refreshResultEvent) compute(wantIgnore, wantIndex bool) {
+func (e *refreshResultEvent) compute(wantIgnore, wantIndex bool, manager *lsp.Manager) {
+	if manager != nil {
+		e.lspAvailable = len(manager.Available()) > 0
+	}
 	if e.tree != nil {
 		e.status = loadGitStatus(e.rootDir)
 		if e.status.IsRepo && (wantIgnore || wantIndex) {
@@ -153,6 +158,7 @@ func (e *refreshResultEvent) compute(wantIgnore, wantIndex bool) {
 // identity and path.
 func (e *refreshResultEvent) apply(a *App) {
 	a.refresh.inFlight.Store(false)
+	a.lspAvailable = e.lspAvailable
 
 	if e.tree != nil && e.tree == a.tree {
 		if e.status.IsRepo {

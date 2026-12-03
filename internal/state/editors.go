@@ -24,8 +24,8 @@
 //
 // 🔴 What this registry does NOT give you: a consumption acknowledgement, or a
 // choice of WHICH editor takes a request. Requests are a broadcast; each editor
-// claims only paths inside its own root (withinRoot). Exit 0 from a handoff
-// therefore means "queued while a live editor was registered" — never "opened".
+// claims only paths inside its own root. Exit 0 from a handoff means that the
+// request was queued while an eligible live editor was registered.
 package state
 
 import (
@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,4 +219,42 @@ func pruneEditors() {
 			_ = os.Remove(e.path)
 		}
 	}
+}
+
+// RootContains reports whether path lies inside the project rooted at root. An
+// empty root accepts any path.
+//
+// It is the ONE copy of "is this request mine". The request files are global —
+// one file for every running editor — so each editor decides whether a request
+// is addressed to it, and the CLI asks the same question of the registry to
+// decide its exit status. Two copies would drift into an exit 0 for a request
+// no editor will take.
+//
+// 🔴 Both sides are symlink-RESOLVED for the comparison. An editor's root is
+// filepath.Abs, not EvalSymlinks, so a request written through the other
+// spelling of the same directory (/tmp vs /private/tmp, a symlinked checkout)
+// was "outside" a project it was plainly inside — consumed and silently
+// ignored. Only the comparison resolves; the displayed root is unchanged.
+func RootContains(root, path string) bool {
+	if root == "" {
+		return true
+	}
+	rel, err := filepath.Rel(resolveForCompare(root), resolveForCompare(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolveForCompare returns path with symlinks resolved. When the path does not
+// exist yet it resolves the deepest existing parent and re-appends the rest; if
+// nothing resolves it falls back to the cleaned path.
+func resolveForCompare(path string) string {
+	path = filepath.Clean(path)
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	dir, base := filepath.Split(path)
+	dir = filepath.Clean(dir)
+	if dir == path || dir == "." {
+		return path
+	}
+	return filepath.Join(resolveForCompare(dir), base)
 }
