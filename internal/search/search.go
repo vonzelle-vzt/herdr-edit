@@ -198,9 +198,11 @@ func Run(ctx context.Context, root string, files []string, opts Options) Result 
 			matches, err := editor.Matches(&editor.Buffer{Lines: lines[start:end]}, opts.Query, findOpts)
 			if err != nil {
 				// Defensive only: the up-front validation above already proved
-				// the pattern compiles, and regexp compilation does not depend
-				// on the text it is later run against. Keep errors distinct
-				// from a successful search with no hits.
+				// the pattern compiles, and regexp compilation doesn't depend
+				// on the text it's later run against. Kept rather than
+				// asserted-away so a future change to Matches can't silently
+				// reintroduce the "bad pattern reads as no results" bug this
+				// field exists to prevent.
 				res.Hits, res.Err = nil, err
 				return res
 			}
