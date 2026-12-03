@@ -495,3 +495,25 @@ func TestFileScopedHandoffRequiresCoveringEditor(t *testing.T) {
 		}
 	}
 }
+
+// TestQuietGitLocksExportsTheVariable pins the fix for the editor's 10s
+// `git status` taking index.lock under an agent committing in the next pane:
+// the process must export GIT_OPTIONAL_LOCKS=0 so every git child inherits it.
+func TestQuietGitLocksExportsTheVariable(t *testing.T) {
+	t.Setenv("GIT_OPTIONAL_LOCKS", "")
+	os.Unsetenv("GIT_OPTIONAL_LOCKS")
+	quietGitLocks()
+	if got := os.Getenv("GIT_OPTIONAL_LOCKS"); got != "0" {
+		t.Fatalf("GIT_OPTIONAL_LOCKS = %q, want \"0\"", got)
+	}
+}
+
+// TestQuietGitLocksKeepsTheUsersChoice pins that a value the user exported
+// themselves is not overwritten — the editor supplies a default, not a policy.
+func TestQuietGitLocksKeepsTheUsersChoice(t *testing.T) {
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+	quietGitLocks()
+	if got := os.Getenv("GIT_OPTIONAL_LOCKS"); got != "1" {
+		t.Fatalf("GIT_OPTIONAL_LOCKS = %q, want the user's \"1\"", got)
+	}
+}

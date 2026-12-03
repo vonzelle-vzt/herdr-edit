@@ -1730,7 +1730,10 @@ func (a *App) toggleBreakpointAt(file string, line int) {
 	a.menuToggleBreakpoint()
 }
 
-// withinRoot reports whether this editor can claim a file-scoped request.
+// withinRoot reports whether path lies inside the project this editor was
+// opened on, which is what decides whether a request in one of the GLOBAL
+// request files is addressed to this editor. The rule itself lives in
+// state.RootContains because the CLI's exit status has to agree with it.
 func (a *App) withinRoot(path string) bool { return state.RootContains(a.rootDir, path) }
 
 // remoteDebugStart honours a "start" from the CLI/panel. Unlike F5 it can never

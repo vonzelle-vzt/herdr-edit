@@ -221,8 +221,20 @@ func pruneEditors() {
 	}
 }
 
-// RootContains reports whether path belongs to root after resolving symlinks
-// on both sides. An empty root accepts any path.
+// RootContains reports whether path lies inside the project rooted at root. An
+// empty root accepts any path.
+//
+// It is the ONE copy of "is this request mine". The request files are global —
+// one file for every running editor — so each editor decides whether a request
+// is addressed to it, and the CLI asks the same question of the registry to
+// decide its exit status. Two copies would drift into an exit 0 for a request
+// no editor will take.
+//
+// 🔴 Both sides are symlink-RESOLVED for the comparison. An editor's root is
+// filepath.Abs, not EvalSymlinks, so a request written through the other
+// spelling of the same directory (/tmp vs /private/tmp, a symlinked checkout)
+// was "outside" a project it was plainly inside — consumed and silently
+// ignored. Only the comparison resolves; the displayed root is unchanged.
 func RootContains(root, path string) bool {
 	if root == "" {
 		return true

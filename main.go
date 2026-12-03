@@ -290,7 +290,24 @@ func printCapabilities(w io.Writer) error {
 	return json.NewEncoder(w).Encode(currentCapabilities())
 }
 
-// handoffStatus reports whether a live editor is eligible for the queued request.
+// handoffStatus is the exit status for a request that has just been written:
+// 0 when a running editor is registered that can claim it, exitNoEditor (with an
+// explanation on errw) when none is. Truthful, because a bare 0 would tell a
+// caller the request landed when it is only sitting in a file.
+//
+// "Can claim it" is the editor's own rule, not a looser one. Requests are a
+// broadcast and each editor takes only files inside its root, so for a request
+// that names a file the registry is filtered through state.RootContains — the
+// same function App.withinRoot calls. Counting any live editor reported success
+// for a project-B file while only a project-A editor was running, and the panel
+// told the user the file had opened. A request with no file (stop, continue, a
+// start with no FILE) is taken by every editor, so any live one counts.
+//
+// The two request kinds differ in what happens next, and the message must say
+// which. An open-request IS picked up by the next editor started (lastOpenSeq
+// starts at zero). A debug request is NOT: an editor ignores any debug request
+// older than its own start (debugRequestFloor), so a stale "stop" or "start"
+// cannot fire into a session nobody asked for.
 func handoffStatus(errw io.Writer, kind handoffKind, file string) int {
 	editors := state.LiveEditors()
 	for _, info := range editors {
@@ -314,6 +331,25 @@ func handoffStatus(errw io.Writer, kind handoffKind, file string) int {
 		fmt.Fprintln(errw, "herdr-edit: request queued, but no running editor is registered (the next editor started on this machine picks it up)")
 	}
 	return exitNoEditor
+}
+
+// quietGitLocks makes every git command this editor runs skip git's optional
+// locks, by exporting GIT_OPTIONAL_LOCKS=0 once for the whole process.
+//
+// The editor polls `git status` every ten seconds, and status opportunistically
+// rewrites the index — taking index.lock to do it. In a herdr pane beside an
+// agent that is how a background refresh makes the agent's `git commit` fail
+// with "index.lock exists". Nothing the editor runs needs that write.
+//
+// It is process-wide rather than set per command because git is launched from
+// three packages (app, filetree, finder), and a per-command helper is a rule the
+// next call site can forget; no builder here replaces the child environment, so
+// all of them inherit it. A value the user exported themselves is left alone.
+func quietGitLocks() {
+	if _, set := os.LookupEnv("GIT_OPTIONAL_LOCKS"); set {
+		return
+	}
+	_ = os.Setenv("GIT_OPTIONAL_LOCKS", "0")
 }
 
 // handoffKind says which request handoffStatus is reporting on.
@@ -436,6 +472,8 @@ func main() {
 		}
 		os.Exit(handoffStatus(os.Stderr, handoffDebug, abs))
 	}
+
+	quietGitLocks()
 
 	// Single-file mode: when the user invoked `spiceedit somefile.md`,
 	// skip building the file tree and project file index entirely.
