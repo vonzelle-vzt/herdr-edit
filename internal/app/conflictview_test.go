@@ -677,3 +677,19 @@ func TestTintNeverPaintsOutsideTheEditorRect(t *testing.T) {
 	a.draw() // must not panic or index past the buffer
 	scr.Show()
 }
+
+// BenchmarkConflictTintWideLine measures the per-cell geometry and tint on
+// redraw of a merge conflict with a 200-column content line.
+func BenchmarkConflictTintWideLine(b *testing.B) {
+	source := "<<<<<<< HEAD\n" + strings.Repeat("x", 200) + "\n=======\nother\n>>>>>>> branch"
+	a := benchmarkWideEditor(b, source)
+	tab := a.activeTabPtr()
+	tab.Conflicts = editor.ScanConflicts(tab.Buffer.Lines)
+	if len(tab.Conflicts) != 1 {
+		b.Fatal("expected one conflict")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		a.drawConflictRegions()
+	}
+}

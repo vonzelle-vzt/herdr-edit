@@ -35,7 +35,7 @@ func diag(line, startCol, endCol int, sev lsp.Severity, msg string) lsp.Diagnost
 }
 
 // appWithFile builds an app with one file open, ready to receive diagnostics.
-func appWithFile(t *testing.T, content string) (*App, string) {
+func appWithFile(t testing.TB, content string) (*App, string) {
 	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(root, "main.go")

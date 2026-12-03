@@ -41,6 +41,22 @@ func TestHighlight_GoSourceShapesGrid(t *testing.T) {
 	}
 }
 
+// BenchmarkRefreshStylesLongLine measures re-tokenization after an edit to minified JS.
+func BenchmarkRefreshStylesLongLine(b *testing.B) {
+	for _, size := range benchmarkLongLineSizes {
+		b.Run(size.name, func(b *testing.B) {
+			tab := benchmarkLongLineTab(size.size)
+			th := theme.Default()
+			tab.refreshStyles(40, th)
+			b.ReportAllocs()
+			for b.Loop() {
+				tab.StyleStale = true
+				tab.refreshStyles(40, th)
+			}
+		})
+	}
+}
+
 // TestHighlight_GoKeywordIsColored confirms at least one rune in a Go source
 // gets a non-default foreground — proves the lexer ran and produced styles.
 func TestHighlight_GoKeywordIsColored(t *testing.T) {

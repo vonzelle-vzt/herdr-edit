@@ -131,3 +131,13 @@ func TestStatusBarShowsRunningServer(t *testing.T) {
 		t.Fatalf("status bar row %q does not mention the running server", statusRow)
 	}
 }
+
+// BenchmarkLSPStatusTextIdle measures the availability lookup charged to each
+// status-bar redraw when the manager exists but has no running server.
+func BenchmarkLSPStatusTextIdle(b *testing.B) {
+	a := &App{lsp: lsp.NewManager(b.TempDir())}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = a.lspStatusText()
+	}
+}

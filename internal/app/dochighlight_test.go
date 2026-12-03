@@ -8,6 +8,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gdamore/tcell/v2"
@@ -258,4 +259,17 @@ func runeIndexOf(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+// BenchmarkDocumentHighlightsWideLine measures the per-cell geometry and tint
+// work on a redraw with cached document matches spanning 200 columns.
+func BenchmarkDocumentHighlightsWideLine(b *testing.B) {
+	a := benchmarkWideEditor(b, strings.Repeat("identifier", 20))
+	if matches := a.docHighlightMatches; len(matches) != 1 || matches[0].Width != 200 {
+		b.Fatalf("expected one 200-column document match, got %+v", matches)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		a.drawDocumentHighlights()
+	}
 }
