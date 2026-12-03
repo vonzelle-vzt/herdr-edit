@@ -218,6 +218,7 @@ type Tab struct {
 	// lastWrapContentW is the content width Render last drew at. Scroll and the app's wheel handler
 	// have no rect, and wrapped scrolling needs one to know how many rows a line occupies.
 	lastWrapContentW int
+	wrapCache        wrapLayoutCache
 
 	// Mtime is the file's modification time as of the last successful
 	// read or write. The app's periodic disk-reconcile loop compares it

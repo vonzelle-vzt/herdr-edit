@@ -369,3 +369,37 @@ func TestBreakpointGutterDrawsWhenWrapped(t *testing.T) {
 func BenchmarkRenderWrappedLongLine(b *testing.B) {
 	benchmarkLongLineRender(b, true)
 }
+
+// TestWrappedFrameAfterEdit checks that changes to row breaks reach the next frame.
+func TestWrappedFrameAfterEdit(t *testing.T) {
+	tab := wrapTab(strings.Repeat("abcd", 4096))
+	th := theme.Default()
+	const contentW = 8
+	x := gutterWidthFor(1) + 1
+	scr := newSimScreen(t, x+contentW, 4)
+	defer scr.Fini()
+	tab.Render(scr, th, 0, 0, x+contentW, 4)
+	before, _, _, _ := scr.GetContent(x, 1)
+	if before != 'a' {
+		t.Fatalf("second row began with %q; want a", before)
+	}
+	tab.InsertRune('Z')
+	tab.Render(scr, th, 0, 0, x+contentW, 4)
+	first, _, _, _ := scr.GetContent(x, 0)
+	second, _, _, _ := scr.GetContent(x, 1)
+	if first != 'Z' || second != 'd' {
+		t.Fatalf("row starts after edit = %q, %q; want Z, d", first, second)
+	}
+}
+
+// TestWrapSegmentsReuse checks reuse and invalidation when the width changes.
+func TestWrapSegmentsReuse(t *testing.T) {
+	tab := wrapTab("abcdabcd")
+	first := tab.lineSegments(0, 4)
+	if again := tab.lineSegments(0, 4); &again[0] != &first[0] {
+		t.Fatal("same line and width recomputed segments")
+	}
+	if wider := tab.lineSegments(0, 8); len(wider) != 1 || wider[0].End != 8 {
+		t.Fatalf("wider layout reused old breaks: %v", wider)
+	}
+}
