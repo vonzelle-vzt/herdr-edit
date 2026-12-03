@@ -317,7 +317,10 @@ Selected fork additions inside packages shared with upstream:
 | `.gitignore`-aware file tree | `internal/filetree/gitignore.go` |
 | Gutter/screen mapping for the overlay | `internal/editor/geometry.go` |
 
-The fork retains spice-edit's MIT license and upstream copyright notices.
+Everything else — buffer, tab, renderer, event loop, modals, mouse handling, file operations,
+finder, formatting, icons, theme — is upstream's, and stays credited as such. spice-edit is MIT and
+this fork keeps its copyright notice, which is both required and correct: inherited files keep their
+original headers, and files new here carry ours.
 
 ## Install
 
@@ -590,6 +593,8 @@ it. Install the server with `go install golang.org/x/tools/gopls@latest`; the fi
 absent, so a fresh clone stays green. Conventions (file headers, a `_test.go` beside every source file,
 `tcell.NewSimulationScreen` for drawing tests) are documented in [`CLAUDE.md`](CLAUDE.md) and
 inherited from upstream — please keep to them.
+
+Releasing touches three repositories; the steps are in [`docs/RELEASING.md`](docs/RELEASING.md).
 
 The Go module path stays `github.com/cloudmanic/spice-edit` on purpose: changing it would make every
 upstream merge a conflict for no benefit, since the repo and binary names are what users actually see.
