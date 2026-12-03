@@ -78,12 +78,30 @@ type rpcError struct {
 // Error keeps the server's error code and message together for callers.
 func (e *rpcError) Error() string { return fmt.Sprintf("lsp error %d: %s", e.Code, e.Message) }
 
-// Start launches a server and completes the initialize handshake.
+// Handlers are the callbacks a client reports through. They are passed to
+// StartWith rather than assigned to the returned Client because the read loop
+// is already running by the time a caller holds the Client: assigning the
+// fields afterwards is a data race with that goroutine, and anything the
+// server said during the handshake — stderr, an early publishDiagnostics — went
+// to a nil handler and was lost.
+type Handlers struct {
+	OnDiagnostics func(uri string, diags []Diagnostic)
+	OnLog         func(string)
+}
+
+// Start launches a server with no handlers and completes the initialize
+// handshake. Callers that want diagnostics or logs use StartWith.
+func Start(ctx context.Context, name string, argv []string, rootURI string) (*Client, error) {
+	return StartWith(ctx, name, argv, rootURI, Handlers{})
+}
+
+// StartWith launches a server and completes the initialize handshake, with h
+// installed before the first byte is read from the server.
 //
 // The handshake is synchronous with a timeout because everything else depends
 // on it, and a server that never answers initialize is broken in a way we want
 // to report immediately rather than discover later through missing diagnostics.
-func Start(ctx context.Context, name string, argv []string, rootURI string) (*Client, error) {
+func StartWith(ctx context.Context, name string, argv []string, rootURI string, h Handlers) (*Client, error) {
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("%s: no command configured", name)
 	}
@@ -113,6 +131,9 @@ func Start(ctx context.Context, name string, argv []string, rootURI string) (*Cl
 		docs:    make(map[string]int),
 
 		readDone: make(chan struct{}),
+
+		OnDiagnostics: h.OnDiagnostics,
+		OnLog:         h.OnLog,
 	}
 
 	go c.readLoop()

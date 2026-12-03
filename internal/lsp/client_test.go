@@ -95,6 +95,14 @@ func runFakeServer(mode string) {
 			}
 			_ = json.Unmarshal(req.Params, &ip)
 			literalActions = len(ip.Capabilities.TextDocument.CodeAction.Literal) > 0
+			if mode == "early-diagnostics" {
+				// Speak BEFORE answering initialize, the way a server that
+				// starts analysing at once does.
+				write(map[string]interface{}{
+					"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+					"params": map[string]interface{}{"uri": "file:///tmp/early.go", "diagnostics": []interface{}{}},
+				})
+			}
 			write(map[string]interface{}{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]interface{}{"capabilities": map[string]interface{}{}},
@@ -467,5 +475,38 @@ func TestStopReturnsBoundedWhenServerStopsReading(t *testing.T) {
 	case <-c.readDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("readLoop still running after Stop")
+	}
+}
+
+// TestStartWithDeliversWhatTheServerSaysDuringTheHandshake pins the fix for
+// handlers being assigned after Start returned: the read loop was already
+// running, so the assignment raced it (the race detector caught this in CI)
+// and a notification sent before the initialize answer reached a nil handler.
+func TestStartWithDeliversWhatTheServerSaysDuringTheHandshake(t *testing.T) {
+	argv := withHelper(t, "early-diagnostics")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	got := make(chan string, 1)
+	c, err := StartWith(ctx, "fake", argv, URI(t.TempDir()), Handlers{
+		OnDiagnostics: func(uri string, _ []Diagnostic) {
+			select {
+			case got <- uri:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartWith: %v", err)
+	}
+	t.Cleanup(c.Stop)
+
+	select {
+	case uri := <-got:
+		if uri != "file:///tmp/early.go" {
+			t.Fatalf("diagnostics for %q, want the early notification", uri)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a notification sent before the initialize answer was dropped")
 	}
 }
