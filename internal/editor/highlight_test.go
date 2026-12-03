@@ -41,6 +41,22 @@ func TestHighlight_GoSourceShapesGrid(t *testing.T) {
 	}
 }
 
+// BenchmarkRefreshStylesLongLine measures re-tokenization after an edit to minified JS.
+func BenchmarkRefreshStylesLongLine(b *testing.B) {
+	for _, size := range benchmarkLongLineSizes {
+		b.Run(size.name, func(b *testing.B) {
+			tab := benchmarkLongLineTab(size.size)
+			th := theme.Default()
+			tab.refreshStyles(40, th)
+			b.ReportAllocs()
+			for b.Loop() {
+				tab.StyleStale = true
+				tab.refreshStyles(40, th)
+			}
+		})
+	}
+}
+
 // TestHighlight_GoKeywordIsColored confirms at least one rune in a Go source
 // gets a non-default foreground — proves the lexer ran and produced styles.
 func TestHighlight_GoKeywordIsColored(t *testing.T) {
@@ -225,5 +241,31 @@ func TestHighlightVisible_LeadRecoversCommentState(t *testing.T) {
 		if !hasComment {
 			t.Errorf("line %d has no comment-styled rune; lead did not recover comment state", i)
 		}
+	}
+}
+
+// TestRenderSkipsHighlightingLongLines checks glyphs and styles in both render paths.
+func TestRenderSkipsHighlightingLongLines(t *testing.T) {
+	th := theme.Default()
+	for _, wrapped := range []bool{false, true} {
+		tab := wrapTab("package main", "return "+strings.Repeat("界", 8192))
+		tab.Path = "main.go"
+		tab.Wrap = wrapped
+		tab.Cursor.Line = 0
+		scr := newSimScreen(t, 40, 4)
+		tab.Render(scr, th, 0, 0, 40, 4)
+		if tab.Styles[1] != nil {
+			t.Errorf("wrap=%v: long line has %d styles", wrapped, len(tab.Styles[1]))
+		}
+		x := gutterWidthFor(2) + 1
+		glyph, _, style, _ := scr.GetContent(x, 0)
+		if glyph != 'p' || style != tcell.StyleDefault.Background(th.LineHL).Foreground(th.SynKeyword) {
+			t.Errorf("wrap=%v: normal line begins with %q in %v", wrapped, glyph, style)
+		}
+		glyph, _, style, _ = scr.GetContent(x, 1)
+		if glyph != 'r' || style != tcell.StyleDefault.Background(th.BG).Foreground(th.Text) {
+			t.Errorf("wrap=%v: long line begins with %q in %v", wrapped, glyph, style)
+		}
+		scr.Fini()
 	}
 }

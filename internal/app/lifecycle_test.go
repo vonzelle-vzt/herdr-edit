@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gdamore/tcell/v2"
 
+	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/spiceconfig"
 )
 
@@ -48,6 +50,7 @@ func waitGoroutines(base, tol int, d time.Duration) int {
 // arm every ticker, timer and subprocess job the editor can have in flight,
 // quit, Close, and the goroutine count must return to where it started.
 func TestRunAndCloseLeaveNoGoroutinesBehind(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	base := runtime.NumGoroutine()
 
 	root := t.TempDir()
@@ -90,6 +93,9 @@ func TestRunAndCloseLeaveNoGoroutinesBehind(t *testing.T) {
 	// Subprocess-wrapping jobs.
 	a.startBlame(blameKey{path: file, line: 0})
 	a.startGitRefresh()
+	if !a.saveTabAt(0) {
+		t.Fatal(a.statusMsg)
+	}
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- a.Run() }()
@@ -255,5 +261,67 @@ func TestTreeRefreshTickBeatsTheRegistry(t *testing.T) {
 	a.handleEvent(&treeRefreshEvent{})
 	if beats != 1 {
 		t.Fatalf("tick beat the registry %d times, want 1", beats)
+	}
+}
+
+// TestCloseDrainsUndoHistory checks that quitting immediately after a save
+// still leaves a usable checkpoint, including when another save is in flight.
+func TestCloseDrainsUndoHistory(t *testing.T) {
+	for _, rapid := range []bool{false, true} {
+		name := "one save"
+		if rapid {
+			name = "two rapid saves"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+			path := filepath.Join(root, "a.txt")
+			if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tab, err := editor.NewTab(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := &App{rootDir: root, tabs: []*editor.Tab{tab}}
+			t.Cleanup(a.Close)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			var once sync.Once
+			old := writeUndoSnapshot
+			writeUndoSnapshot = func(snapshot editor.UndoPersistence) error {
+				once.Do(func() {
+					close(started)
+					<-release
+				})
+				return old(snapshot)
+			}
+			defer func() { writeUndoSnapshot = old }()
+			defer unblock()
+			// Shutdown releases the in-flight writer before waiting for it.
+			a.life.unregister = unblock
+			if rapid {
+				tab.InsertString("first ")
+				if !a.saveTabAt(0) {
+					t.Fatal(a.statusMsg)
+				}
+				waitSignal(t, started, time.Second, "the first checkpoint to start")
+			}
+			before := tab.Buffer.String()
+			tab.InsertString("second ")
+			if !a.saveTabAt(0) {
+				t.Fatal(a.statusMsg)
+			}
+			waitSignal(t, started, time.Second, "a checkpoint to start")
+			a.Close()
+			reopened, err := editor.NewTab(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reopened.Undo() || reopened.Buffer.String() != before {
+				t.Fatalf("undo after reopening = %q; want %q", reopened.Buffer.String(), before)
+			}
+		})
 	}
 }

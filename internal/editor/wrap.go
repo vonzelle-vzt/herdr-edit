@@ -23,6 +23,8 @@
 package editor
 
 import (
+	"sort"
+
 	"github.com/gdamore/tcell/v2"
 
 	"github.com/cloudmanic/spice-edit/internal/theme"
@@ -34,7 +36,45 @@ type wrapSegment struct {
 	End   int
 }
 
-// lineSegments splits a buffer line into the rows it occupies at contentW columns.
+// wrapLineLayout keeps the segments and the rune data they index together.
+type wrapLineLayout struct {
+	segments []wrapSegment
+	runes    []rune
+}
+
+// wrapLayoutCache holds only lines requested at the current buffer version and width.
+type wrapLayoutCache struct {
+	buffer  *Buffer
+	version uint64
+	width   int
+	lines   map[int]wrapLineLayout
+}
+
+// wrappedLine returns the shared layout used by rendering and wrapped geometry.
+func (t *Tab) wrappedLine(lineIdx, contentW int) wrapLineLayout {
+	contentW = max(contentW, 1)
+	cache := &t.wrapCache
+	if cache.buffer != t.Buffer || cache.version != t.Buffer.Version() || cache.width != contentW {
+		*cache = wrapLayoutCache{
+			buffer: t.Buffer, version: t.Buffer.Version(), width: contentW,
+			lines: make(map[int]wrapLineLayout),
+		}
+	}
+	layout, ok := cache.lines[lineIdx]
+	if !ok {
+		layout.runes = t.Buffer.LineRunes(lineIdx)
+		layout.segments = splitWrapSegments(layout.runes, contentW)
+		cache.lines[lineIdx] = layout
+	}
+	return layout
+}
+
+// lineSegments returns the cached row breaks for the requested line.
+func (t *Tab) lineSegments(lineIdx, contentW int) []wrapSegment {
+	return t.wrappedLine(lineIdx, contentW).segments
+}
+
+// splitWrapSegments splits a buffer line into the rows it occupies at contentW columns.
 //
 // Breaks at the last space before the limit when there is one, so words stay whole — that is the
 // difference between "word wrap" and merely chopping at the viewport edge. A token longer than the
@@ -43,11 +83,7 @@ type wrapSegment struct {
 //
 // Always returns at least one segment, including for an empty line, because an empty line still
 // occupies a row and the cursor can sit on it.
-func (t *Tab) lineSegments(lineIdx, contentW int) []wrapSegment {
-	if contentW < 1 {
-		contentW = 1
-	}
-	runes := t.Buffer.LineRunes(lineIdx)
+func splitWrapSegments(runes []rune, contentW int) []wrapSegment {
 	if len(runes) == 0 {
 		return []wrapSegment{{Start: 0, End: 0}}
 	}
@@ -104,25 +140,27 @@ func (t *Tab) wrapRowsFor(lineIdx, contentW int) int {
 // Uses <= on End for the last segment so a cursor sitting one past the final rune (the normal
 // end-of-line position) belongs to the last row rather than falling off the end.
 func (t *Tab) segmentOfCol(lineIdx, col, contentW int) (segIdx, visualOff int) {
-	segs := t.lineSegments(lineIdx, contentW)
-	runes := t.Buffer.LineRunes(lineIdx)
-	for i, s := range segs {
-		last := i == len(segs)-1
-		if col < s.End || (last && col <= s.End) {
-			off := 0
-			for r := s.Start; r < col && r < len(runes); r++ {
-				off += RuneVisualWidth(runes[r], off)
-			}
-			return i, off
+	layout := t.wrappedLine(lineIdx, contentW)
+	segs := layout.segments
+	i := sort.Search(len(segs), func(i int) bool { return col < segs[i].End })
+	if i == len(segs) {
+		i--
+		if col > segs[i].End {
+			return i, 0
 		}
 	}
-	return len(segs) - 1, 0
+	off := 0
+	for r := segs[i].Start; r < col; r++ {
+		off += RuneVisualWidth(layout.runes[r], off)
+	}
+	return i, off
 }
 
 // colAtSegmentVisual maps a visual cell offset within a segment back to a rune column, the inverse of
 // segmentOfCol and the function a click goes through.
 func (t *Tab) colAtSegmentVisual(lineIdx, segIdx, visualOff, contentW int) int {
-	segs := t.lineSegments(lineIdx, contentW)
+	layout := t.wrappedLine(lineIdx, contentW)
+	segs := layout.segments
 	if segIdx < 0 {
 		segIdx = 0
 	}
@@ -130,7 +168,7 @@ func (t *Tab) colAtSegmentVisual(lineIdx, segIdx, visualOff, contentW int) int {
 		segIdx = len(segs) - 1
 	}
 	seg := segs[segIdx]
-	runes := t.Buffer.LineRunes(lineIdx)
+	runes := layout.runes
 
 	visual := 0
 	for r := seg.Start; r < seg.End && r < len(runes); r++ {
@@ -382,8 +420,9 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 			scr.SetContent(x+gw-1, cy, '↪', nil, gutterStyle)
 		}
 
-		seg := t.lineSegments(lineIdx, contentW)[segIdx]
-		runes := t.Buffer.LineRunes(lineIdx)
+		layout := t.wrappedLine(lineIdx, contentW)
+		seg := layout.segments[segIdx]
+		runes := layout.runes
 		var styles []tcell.Style
 		if lineIdx < len(t.Styles) {
 			styles = t.Styles[lineIdx]
@@ -395,7 +434,8 @@ func (t *Tab) renderWrapped(scr tcell.Screen, th theme.Theme, x, y, w, h int) {
 			width := RuneVisualWidth(r, visual)
 
 			st := bgStyle
-			if runeIdx < len(styles) {
+			// A nil row is intentionally unhighlighted.
+			if styles != nil && runeIdx < len(styles) {
 				st = styles[runeIdx]
 			}
 			st = st.Background(lineBg)

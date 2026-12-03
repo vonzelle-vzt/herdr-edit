@@ -1729,3 +1729,171 @@ func BenchmarkRenderWithManyFindMatches(b *testing.B) {
 		tab.Render(scr, th, 0, 0, 120, 40)
 	}
 }
+
+// benchmarkLongLineSizes keeps render and highlighting fixtures comparable.
+var benchmarkLongLineSizes = []struct {
+	name string
+	size int
+}{
+	{"10KiB", 10 << 10},
+	{"1MiB", 1 << 20},
+	{"5MiB", 5 << 20},
+}
+
+// benchmarkLongLineTab builds one JS line with dense tokens and no whitespace.
+func benchmarkLongLineTab(size int) *Tab {
+	const statement = "a.push(b[c+1]||d(e.f));"
+	const prefix = "const a=[];"
+	body := size - len(prefix)
+	line := prefix + strings.Repeat(statement, body/len(statement)) + strings.Repeat(";", body%len(statement))
+	tab, _ := NewTab("")
+	tab.Path = "bundle.min.js"
+	tab.Buffer = NewBuffer(line)
+	return tab
+}
+
+// benchmarkLongLineRender isolates steady-state repaint with syntax styles warm.
+func benchmarkLongLineRender(b *testing.B, wrap bool) {
+	for _, size := range benchmarkLongLineSizes {
+		b.Run(size.name, func(b *testing.B) {
+			scr := tcell.NewSimulationScreen("UTF-8")
+			if err := scr.Init(); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(scr.Fini)
+			scr.SetSize(120, 40)
+
+			tab := benchmarkLongLineTab(size.size)
+			tab.Wrap = wrap
+			th := theme.Default()
+			tab.refreshStyles(40, th)
+			b.ReportAllocs()
+			for b.Loop() {
+				tab.Render(scr, th, 0, 0, 120, 40)
+			}
+		})
+	}
+}
+
+// BenchmarkRenderLongLine measures repainting an unwrapped minified file during redraws.
+func BenchmarkRenderLongLine(b *testing.B) {
+	benchmarkLongLineRender(b, false)
+}
+
+// benchmarkLargeEditTab places the cursor in the middle of a 50,000-line file.
+func benchmarkLargeEditTab(path string) *Tab {
+	const line = "value := compute(input)"
+	tab, _ := NewTab("")
+	tab.Path = path
+	tab.Buffer = NewBuffer(strings.Repeat(line+"\n", 49_999) + line)
+	tab.Cursor = Position{Line: 25_000, Col: 5}
+	tab.Anchor = tab.Cursor
+	tab.initUndo()
+	return tab
+}
+
+// BenchmarkEditLargeBuffer measures one independent keystroke and its undo
+// capture in a large file. Undo between samples restores identical input.
+func BenchmarkEditLargeBuffer(b *testing.B) {
+	for _, edit := range []struct {
+		name  string
+		apply func(*Tab)
+	}{
+		{"InsertRune", func(tab *Tab) { tab.InsertRune('x') }},
+		{"Backspace", (*Tab).Backspace},
+		{"Enter", func(tab *Tab) { tab.InsertString("\n") }},
+	} {
+		b.Run(edit.name, func(b *testing.B) {
+			tab := benchmarkLargeEditTab("large.go")
+			b.ReportAllocs()
+			for b.Loop() {
+				edit.apply(tab)
+				b.StopTimer()
+				if !tab.Undo() {
+					b.Fatal("edit failed to produce an undo snapshot")
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
+
+// BenchmarkSaveLargeBuffer measures saving the file and checkpointing a deep undo history.
+func BenchmarkSaveLargeBuffer(b *testing.B) {
+	dir := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	tab := benchmarkLargeEditTab(filepath.Join(dir, "large.go"))
+	for range 50 {
+		tab.InsertString("x")
+	}
+	if len(tab.undoStack) != 50 {
+		b.Fatalf("got %d undo snapshots, want 50", len(tab.undoStack))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := tab.Save(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	undoDir, err := persistUndoDir()
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := os.Stat(persistUndoFile(undoDir, tab.Path)); err != nil {
+		b.Fatalf("save did not persist undo history: %v", err)
+	}
+}
+
+// TestUnwrappedRenderScrolledGrid pins every glyph and style from the original renderer.
+func TestUnwrappedRenderScrolledGrid(t *testing.T) {
+	const w, h = 16, 5
+	tab := wrapTab("é\tAB\tCDEFGHIJKLMNOP"+strings.Repeat("z", 4096), "", "!", "abc\tXYZ")
+	tab.Wrap = false
+	tab.ScrollX = 2
+	tab.Cursor = Position{Line: 0, Col: 6}
+	tab.Anchor = Position{Line: 0, Col: 15}
+	tab.FindMatches = []Match{{Line: 0, Col: 3, Width: 2}, {Line: 0, Col: 8, Width: 3}}
+	tab.FindIndex = 1
+	th := theme.Default()
+	base := tcell.StyleDefault.Background(th.BG).Foreground(th.Text)
+	active := base.Background(th.LineHL)
+	styles := map[tcell.Style]byte{
+		base: '.', active: 'c', base.Foreground(th.Muted): 'g',
+		active.Foreground(th.AccentSoft): 'n', active.Foreground(th.Muted): 'o',
+		active.Background(th.Selection): 's', active.Background(th.FindMatch): 'm',
+		active.Background(th.FindCurrent).Foreground(th.BG): 'f',
+	}
+	scr := newSimScreen(t, w, h)
+	defer scr.Fini()
+	tab.Render(scr, th, 0, 0, w, h)
+	want := []struct{ glyphs, styles string }{
+		{"    1  ‹B  CDEF›", "nnnnnccommmcssfo"},
+		{"    2  ‹        ", "ggggg..g........"},
+		{"    3  ‹        ", "ggggg..g........"},
+		{"    4  ‹ XYZ    ", "ggggg..g........"},
+		{"                ", "................"},
+	}
+	for y := range h {
+		var glyphs, codes strings.Builder
+		for x := range w {
+			r, _, style, _ := scr.GetContent(x, y)
+			glyphs.WriteRune(r)
+			code, ok := styles[style]
+			if !ok {
+				t.Fatalf("unexpected style at (%d,%d): %v", x, y, style)
+			}
+			codes.WriteByte(code)
+		}
+		if glyphs.String() != want[y].glyphs || codes.String() != want[y].styles {
+			t.Errorf("row %d = %q %q; want %q %q", y, glyphs.String(), codes.String(), want[y].glyphs, want[y].styles)
+		}
+	}
+	x, y, visible := scr.GetCursor()
+	if x != 12 || y != 0 || !visible {
+		t.Errorf("cursor = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	}
+	x, y, visible = tab.ScreenPos(0, 6, w, h)
+	if x != 12 || y != 0 || !visible {
+		t.Errorf("overlay = (%d,%d), visible %t; want (12,0), visible", x, y, visible)
+	}
+}

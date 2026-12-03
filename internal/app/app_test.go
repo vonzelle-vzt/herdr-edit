@@ -28,6 +28,7 @@ import (
 	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/filetree"
 	"github.com/cloudmanic/spice-edit/internal/icons"
+	"github.com/cloudmanic/spice-edit/internal/lsp"
 	"github.com/cloudmanic/spice-edit/internal/state"
 	"github.com/cloudmanic/spice-edit/internal/theme"
 )
@@ -35,7 +36,7 @@ import (
 // newTestApp builds a fully-wired App against a tcell.SimulationScreen. It
 // mirrors what New() does, but skips the background tree-refresh goroutine
 // because we don't want a ticker firing while tests run.
-func newTestApp(t *testing.T, root string) *App {
+func newTestApp(t testing.TB, root string) *App {
 	t.Helper()
 	scr := tcell.NewSimulationScreen("UTF-8")
 	if err := scr.Init(); err != nil {
@@ -2846,5 +2847,159 @@ func TestRequestWakeDrawsOpenRequestInOneStep(t *testing.T) {
 	}
 	if !strings.Contains(frame.String(), content) {
 		t.Fatal("requested file was absent from the flushed frame")
+	}
+}
+
+// BenchmarkDrawProject measures full-frame redraws with a populated sidebar
+// and an open Go file, including the event routing and screen flush for mouse motion.
+func BenchmarkDrawProject(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", b.TempDir())
+	path := filepath.Join(root, "main.go")
+	source := "package main\n" + strings.Repeat("// A line in the project source file.\n", 1998) + "func main() {}"
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 499 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("file%04d.go", i)), nil, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, name := range []string{"Draw", "MouseMotion"} {
+		b.Run(name, func(b *testing.B) {
+			a := newTestApp(b, root)
+			a.openFile(path)
+			if a.activeTabPtr() == nil {
+				b.Fatal("project file did not open")
+			}
+			a.lsp = lsp.NewManager(root)
+			a.draw()
+			a.screen.Show()
+			b.ReportAllocs()
+			if name == "Draw" {
+				for b.Loop() {
+					a.draw()
+				}
+				return
+			}
+			events := [2]tcell.Event{
+				tcell.NewEventMouse(70, 15, tcell.ButtonNone, tcell.ModNone),
+				tcell.NewEventMouse(71, 15, tcell.ButtonNone, tcell.ModNone),
+			}
+			a.active = state.NewPublisher()
+			a.debugPub = state.NewDebugPublisher()
+			b.Cleanup(a.active.Flush)
+			b.Cleanup(a.debugPub.Close)
+			a.publishActive()
+			a.active.Flush()
+			a.publishDebug()
+			a.debugPub.Flush()
+			i := 0
+			for b.Loop() {
+				a.handleEvent(events[i])
+				a.draw()
+				a.syncBreakpoints()
+				a.publishActive()
+				a.publishDebug()
+				a.consumeOpenRequest()
+				a.consumeDebugRequest()
+				a.maybeSyncLSP()
+				a.screen.Show()
+				i ^= 1
+			}
+		})
+	}
+}
+
+// BenchmarkSidebarWidthExpandedTree measures the recurring auto-width lookup on a large expanded tree.
+func BenchmarkSidebarWidthExpandedTree(b *testing.B) {
+	a := newTestApp(b, b.TempDir())
+	root := a.tree.Root
+	for dir := range 20 {
+		name := fmt.Sprintf("project-package-%02d", dir)
+		folder := &filetree.Node{Name: name, Path: filepath.Join(root.Path, name), IsDir: true, Expanded: true, Loaded: true}
+		for file := range 99 {
+			name := fmt.Sprintf("source-file-%03d.go", file)
+			folder.Children = append(folder.Children, &filetree.Node{Name: name, Path: filepath.Join(folder.Path, name)})
+		}
+		root.Children = append(root.Children, folder)
+	}
+	_ = a.sidebarW()
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = a.sidebarW()
+	}
+}
+
+// benchmarkWideEditor prepares a rendered overlay fixture with room for all 200 columns.
+func benchmarkWideEditor(b *testing.B, source string) *App {
+	b.Helper()
+	a, _ := appWithFile(b, source)
+	a.screen.(tcell.SimulationScreen).SetSize(240, 40)
+	a.width, a.height = a.screen.Size()
+	a.draw()
+	return a
+}
+
+// BenchmarkSaveLargeBufferUI measures the event-loop work to save a large tab
+// with full undo history. Each save must still checkpoint its history.
+func BenchmarkSaveLargeBufferUI(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	path := filepath.Join(root, "large.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("value := compute(input)\n", 49_999)+"value := compute(input)"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	tab, err := editor.NewTab(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	tab.Cursor = editor.Position{Line: 25_000, Col: 5}
+	tab.Anchor = tab.Cursor
+	for range 50 {
+		tab.InsertString("x")
+	}
+	a := newTestApp(b, root)
+	a.tabs = []*editor.Tab{tab}
+	defer a.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		if !a.saveTabAt(0) {
+			b.Fatal(a.statusMsg)
+		}
+		b.StopTimer()
+		a.life.jobs.Wait()
+		b.StartTimer()
+	}
+	reopened, err := editor.NewTab(path)
+	if err != nil || !reopened.CanUndo() {
+		b.Fatalf("saved history could not be reopened: %v", err)
+	}
+}
+
+// TestSaveSucceedsWhenUndoCheckpointFails keeps the disk save independent of
+// an unavailable history directory.
+func TestSaveSucceedsWhenUndoCheckpointFails(t *testing.T) {
+	root := t.TempDir()
+	statePath := filepath.Join(root, "state")
+	if err := os.WriteFile(statePath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", statePath)
+	tab, err := editor.NewTab("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab.Path = filepath.Join(root, "new.txt")
+	tab.InsertString("saved text")
+	a := newTestApp(t, root)
+	a.tabs = []*editor.Tab{tab}
+	if !a.saveTabAt(0) {
+		t.Fatal(a.statusMsg)
+	}
+	a.Close()
+	data, err := os.ReadFile(tab.Path)
+	if err != nil || string(data) != "saved text" || tab.Dirty {
+		t.Fatalf("saved file = %q, error = %v, dirty = %t", data, err, tab.Dirty)
 	}
 }
