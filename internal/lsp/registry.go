@@ -30,15 +30,21 @@ type Manager struct {
 	root string
 
 	mu      sync.Mutex
-	clients map[string]*Client // language id -> client
-	failed  map[string]bool    // do not retry a server that already failed to start
-	docs    map[string]string  // uri -> language id, so DidClose reaches the right server
-	stopped bool               // set by Stop: a launch finishing afterwards must not register
+	clients map[string]*Client          // language id -> client
+	failed  map[string]bool             // do not retry a server that already failed to start
+	docs    map[string]*managedDocument // uri -> current open, including during server startup
+	stopped bool                        // set by Stop: a launch finishing afterwards must not register
 
 	// OnDiagnostics and OnLog are forwarded from every managed client. Called
 	// from background goroutines: the app must marshal to its event loop.
 	OnDiagnostics func(uri string, diags []Diagnostic)
 	OnLog         func(string)
+}
+
+// managedDocument gives each open its own identity so a late startup cannot
+// reopen a tab that was closed while the server initialized.
+type managedDocument struct {
+	client *Client
 }
 
 // Server describes how to launch one language server.
@@ -112,7 +118,7 @@ func NewManager(root string) *Manager {
 		root:    root,
 		clients: make(map[string]*Client),
 		failed:  make(map[string]bool),
-		docs:    make(map[string]string),
+		docs:    make(map[string]*managedDocument),
 	}
 }
 
@@ -238,41 +244,93 @@ func (m *Manager) clientFor(ctx context.Context, lang string) *Client {
 // DidOpen routes a newly opened document to its server, starting one if this is
 // the first file of that language.
 func (m *Manager) DidOpen(ctx context.Context, path, text string) {
+	if start := m.PrepareDidOpen(path, text); start != nil {
+		start(ctx)
+	}
+}
+
+// PrepareDidOpen registers the document immediately. If the server needs to
+// start, it returns the work to run off the UI goroutine. That work reports
+// whether the document opened, so the editor can wake and sync edits made
+// during initialization.
+func (m *Manager) PrepareDidOpen(path, text string) func(context.Context) bool {
 	lang := LanguageID(path)
-	c := m.clientFor(ctx, lang)
-	if c == nil {
-		return
+	s, ok := serverFor(lang)
+	if !ok {
+		return nil
 	}
 	uri := URI(path)
 	m.mu.Lock()
-	m.docs[uri] = lang
-	m.mu.Unlock()
-	_ = c.DidOpen(uri, lang, text)
+	defer m.mu.Unlock()
+	c := m.clients[s.Name]
+	if m.stopped || (c == nil && m.failed[s.Name]) {
+		return nil
+	}
+	doc := &managedDocument{client: c}
+	m.docs[uri] = doc
+	if doc.client != nil {
+		_ = doc.client.DidOpen(uri, lang, text)
+		return nil
+	}
+	return func(ctx context.Context) bool {
+		c := m.clientFor(ctx, lang)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.stopped || m.docs[uri] != doc {
+			return false
+		}
+		if c == nil {
+			delete(m.docs, uri)
+			return false
+		}
+		doc.client = c
+		return c.DidOpen(uri, lang, text) == nil
+	}
+}
+
+// CanSync reports whether a document has a running server and has been
+// queued for opening, so callers can skip serializing unsendable text.
+func (m *Manager) CanSync(path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	doc := m.docs[URI(path)]
+	if doc == nil || doc.client == nil {
+		return false
+	}
+	doc.client.mu.Lock()
+	defer doc.client.mu.Unlock()
+	return doc.client.documentWriterRunning()
 }
 
 // DidChange forwards an edit.
 func (m *Manager) DidChange(path, text string) {
-	if c := m.existing(path); c != nil {
-		_ = c.DidChange(URI(path), text)
+	uri := URI(path)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if doc := m.docs[uri]; doc != nil && doc.client != nil {
+		_ = doc.client.DidChange(uri, text)
 	}
 }
 
 // DidSave forwards a write, which is when lint-style servers do their work.
 func (m *Manager) DidSave(path, text string) {
-	if c := m.existing(path); c != nil {
-		_ = c.DidSave(URI(path), text)
+	uri := URI(path)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if doc := m.docs[uri]; doc != nil && doc.client != nil {
+		_ = doc.client.DidSave(uri, text)
 	}
 }
 
 // DidClose stops tracking a document.
 func (m *Manager) DidClose(path string) {
 	uri := URI(path)
-	if c := m.existing(path); c != nil {
-		_ = c.DidClose(uri)
-	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if doc := m.docs[uri]; doc != nil && doc.client != nil {
+		_ = doc.client.DidClose(uri)
+	}
 	delete(m.docs, uri)
-	m.mu.Unlock()
 }
 
 // existing returns the already-running server for a path, without starting one.
@@ -415,6 +473,7 @@ func (m *Manager) Stop() {
 		clients = append(clients, c)
 	}
 	m.clients = make(map[string]*Client)
+	clear(m.docs)
 	m.stopped = true
 	m.mu.Unlock()
 

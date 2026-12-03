@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,37 @@ func runFakeServer(mode string) {
 			Params json.RawMessage `json:"params"`
 		}
 		if json.Unmarshal(body, &req) != nil {
+			continue
+		}
+
+		if mode == "record-sync" && strings.HasPrefix(req.Method, "textDocument/did") {
+			var p struct {
+				TextDocument   versionedTextDocumentIdentifier
+				ContentChanges []contentChange
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			var text string
+			if len(p.ContentChanges) > 0 {
+				text = p.ContentChanges[0].Text
+				if len(text) > 64 {
+					text = text[:1]
+				}
+			}
+			write(map[string]interface{}{
+				"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+				"params": publishDiagnosticsParams{
+					URI:         p.TextDocument.URI,
+					Diagnostics: []Diagnostic{{Message: fmt.Sprintf("%s:%d:%s", req.Method, p.TextDocument.Version, text)}},
+				},
+			})
+			if req.Method == "textDocument/didOpen" {
+				for {
+					if _, err := os.Stat(os.Getenv("SPICEEDIT_LSP_READ_GATE")); err == nil {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			continue
 		}
 
@@ -461,15 +493,22 @@ func TestStopReturnsBoundedWhenServerStopsReading(t *testing.T) {
 	}
 	// Overfill the pipe so a write blocks mid-frame.
 	big := strings.Repeat("x", 4<<20)
-	go func() { _ = c.DidOpen(URI("/p/a.ts"), "typescript", big) }()
-	time.Sleep(200 * time.Millisecond)
+	if err := c.DidOpen(URI("/p/a.ts"), "typescript", big); err != nil {
+		t.Fatal(err)
+	}
+	waitForDocumentWrite(t, c)
 
 	done := make(chan struct{})
 	go func() { c.Stop(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(8 * time.Second):
-		t.Fatal("Client.Stop did not return within 8s against a server that stopped reading")
+	case <-time.After(4 * time.Second):
+		t.Fatal("Client.Stop did not return within 4s against a server that stopped reading")
+	}
+	select {
+	case <-c.writeDone:
+	default:
+		t.Fatal("document writer still running after Stop")
 	}
 	select {
 	case <-c.readDone:
@@ -509,4 +548,112 @@ func TestStartWithDeliversWhatTheServerSaysDuringTheHandshake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("a notification sent before the initialize answer was dropped")
 	}
+}
+
+// TestWedgedDidChangeReturnsPromptly proves a full stdin pipe cannot hold the caller.
+func TestWedgedDidChangeReturnsPromptly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := Start(ctx, "fake", withHelper(t, "wedged"), URI(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+
+	uri := URI("/p/a.ts")
+	if err := c.DidOpen(uri, "typescript", "initial"); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("x", 4<<20)
+	sent := make(chan error, 1)
+	go func() { sent <- c.DidChange(uri, text) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("DidChange blocked on the server pipe")
+	}
+}
+
+// TestDocumentSyncWireOrder exercises coalescing while stdin is full and
+// verifies that save and close keep their place on the wire.
+func TestDocumentSyncWireOrder(t *testing.T) {
+	root := t.TempDir()
+	gate := filepath.Join(root, "resume")
+	t.Setenv("SPICEEDIT_LSP_READ_GATE", gate)
+	got := make(chan string, 32)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	c, err := StartWith(ctx, "fake", withHelper(t, "record-sync"), URI(root), Handlers{
+		OnDiagnostics: func(_ string, ds []Diagnostic) { got <- ds[0].Message },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	uri := URI(filepath.Join(root, "a.ts"))
+	if err := c.DidOpen(uri, "typescript", "initial"); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case msg := <-got:
+			if msg != want {
+				t.Fatalf("wire message = %q, want %q", msg, want)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("no wire message, want %q", want)
+		}
+	}
+	expect("textDocument/didOpen:1:")
+
+	// The gate holds the server after didOpen. Wait until the oversized
+	// frame has taken the stdin lock before queuing the burst behind it.
+	go c.DidChange(uri, strings.Repeat("x", 1<<20))
+	waitForDocumentWrite(t, c)
+
+	queued := make(chan struct{})
+	go func() {
+		defer close(queued)
+		for i := 1; i <= 10; i++ {
+			_ = c.DidChange(uri, fmt.Sprint(i))
+		}
+		_ = c.DidSave(uri, "10")
+		_ = c.DidChange(uri, "after save")
+		_ = c.DidClose(uri)
+		_ = c.DidOpen(uri, "typescript", "reopened")
+	}()
+	select {
+	case <-queued:
+	case <-time.After(time.Second):
+		t.Fatal("could not queue notifications behind the in-flight frame")
+	}
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	expect("textDocument/didChange:2:x")
+	expect("textDocument/didChange:12:10")
+	expect("textDocument/didSave:0:")
+	expect("textDocument/didChange:13:after save")
+	expect("textDocument/didClose:0:")
+	expect("textDocument/didOpen:14:")
+}
+
+// waitForDocumentWrite observes an in-flight frame after the fake server has
+// stopped reading, so the next test step runs while that frame is blocked.
+func waitForDocumentWrite(t *testing.T, c *Client) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for c.wmu.TryLock() {
+		c.wmu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("first change never reached the stdin write")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 }
