@@ -72,8 +72,11 @@ func LineVisualCol(runes []rune, runeCol int) int {
 }
 
 // RuneColAtVisual returns the rune index whose start column is at or just
-// before targetVisualCol, snapping clicks anywhere in a tab or wide glyph
-// back to its first cell.
+// before targetVisualCol, snapping clicks inside a tab's or a wide glyph's
+// visual span back to its start. Used by mouse hit-testing — clicking anywhere
+// in a 4-cell tab places the cursor at the tab character itself, not somewhere
+// "inside" it (which would be a no-op anyway), and either cell of a two-cell
+// glyph selects that glyph.
 //
 // When targetVisualCol is past the line's end, the rune count is returned
 // (cursor lands at the end-of-line virtual position).

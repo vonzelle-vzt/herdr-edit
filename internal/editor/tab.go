@@ -1187,7 +1187,10 @@ func (t *Tab) HitTest(localX, localY, w, h int) (Position, bool) {
 		return Position{Line: line, Col: 0}, true
 	}
 	runes := []rune(t.Buffer.Lines[line])
-	// Count visual cells to map the click back to its containing rune.
+	// Convert the click's screen column back to a rune column. With tabs
+	// and wide glyphs spanning several cells we can't treat the cell offset
+	// as a rune index — we have to walk the runes counting visual cells.
+	// ScrollX is already in cells, so it adds directly.
 	targetVisual := t.ScrollX + (localX - contentX)
 	col := RuneColAtVisual(runes, targetVisual)
 	if col > len(runes) {
