@@ -8,6 +8,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -333,5 +334,109 @@ func mustWriteApp(t *testing.T, dir, rel, content string) {
 	}
 	if err := os.WriteFile(full, []byte(content), 0644); err != nil {
 		t.Fatalf("write %s: %v", full, err)
+	}
+}
+
+// TestWorkspaceSearchDropsSupersededResult covers a result queued just before
+// a new submission, including two submissions of the same query.
+func TestWorkspaceSearchDropsSupersededResult(t *testing.T) {
+	for _, query := range []string{"second", "first"} {
+		t.Run(query, func(t *testing.T) {
+			a := seedSearchApp(t, map[string]string{"a.txt": "first second\n"})
+			before := len(a.tabs)
+			a.startWorkspaceSearch("first", search.Options{})
+			stale := waitForSearchResults(t, a)
+			a.startWorkspaceSearch(query, search.Options{})
+			a.handleEvent(stale)
+			a.handleEvent(waitForSearchResults(t, a))
+			if len(a.tabs) != before+1 || !strings.HasPrefix(a.activeTabPtr().Buffer.String(), "search: "+query+"\n") {
+				t.Fatalf("expected just the latest result for %q, got %d new tabs", query, len(a.tabs)-before)
+			}
+		})
+	}
+}
+
+// TestShutdownDropsQueuedWorkspaceSearchResult ensures a queued result
+// cannot open a tab after shutdown.
+func TestShutdownDropsQueuedWorkspaceSearchResult(t *testing.T) {
+	a := seedSearchApp(t, map[string]string{"a.txt": "needle"})
+	before := len(a.tabs)
+	a.startWorkspaceSearch("needle", search.Options{})
+	ev := waitForSearchResults(t, a)
+	a.shutdownBackground()
+	a.handleEvent(ev)
+	if len(a.tabs) != before {
+		t.Fatal("shutdown allowed a queued search result to open a tab")
+	}
+}
+
+// TestShutdownCancelsAndDrainsWorkspaceSearch holds a scan in flight and
+// verifies that shutdown cancels it and waits for it to return.
+func TestShutdownCancelsAndDrainsWorkspaceSearch(t *testing.T) {
+	a := seedSearchApp(t, map[string]string{"a.txt": "needle"})
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	original := runWorkspaceScan
+	t.Cleanup(func() { runWorkspaceScan = original })
+	runWorkspaceScan = func(ctx context.Context, _ string, _ []string, _ search.Options) search.Result {
+		close(started)
+		<-ctx.Done()
+		close(finished)
+		return search.Result{Err: ctx.Err()}
+	}
+	a.startWorkspaceSearch("needle", search.Options{})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("scan never started")
+	}
+	a.shutdownBackground()
+	select {
+	case <-finished:
+	default:
+		t.Fatal("shutdown returned with a live search")
+	}
+	if a.screen.HasPendingEvent() {
+		t.Fatal("cancelled scan posted a result")
+	}
+}
+
+// TestWorkspaceSearchCancelsInFlightScan covers two submissions made while
+// the first matcher is still running.
+func TestWorkspaceSearchCancelsInFlightScan(t *testing.T) {
+	a := seedSearchApp(t, map[string]string{"a.txt": "first second"})
+	before := len(a.tabs)
+	firstStarted := make(chan struct{})
+	firstCancelled := make(chan struct{})
+	original := runWorkspaceScan
+	t.Cleanup(func() { runWorkspaceScan = original })
+	t.Cleanup(a.shutdownBackground)
+	runWorkspaceScan = func(ctx context.Context, root string, files []string, opts search.Options) search.Result {
+		if opts.Query == "first" {
+			close(firstStarted)
+			<-ctx.Done()
+			close(firstCancelled)
+			return search.Result{Err: ctx.Err()}
+		}
+		return original(ctx, root, files, opts)
+	}
+	a.startWorkspaceSearch("first", search.Options{})
+	select {
+	case <-firstStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first scan never started")
+	}
+	a.startWorkspaceSearch("second", search.Options{})
+	select {
+	case <-firstCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("first scan was still running after the second submission")
+	}
+	a.handleEvent(waitForSearchResults(t, a))
+	if !a.waitJobs(time.Second) {
+		t.Fatal("workspace search jobs did not finish")
+	}
+	if len(a.tabs) != before+1 || !strings.HasPrefix(a.activeTabPtr().Buffer.String(), "search: second\n") {
+		t.Fatalf("expected just the latest result, got %d new tabs", len(a.tabs)-before)
 	}
 }

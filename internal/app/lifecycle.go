@@ -50,10 +50,12 @@ type lifecycle struct {
 	requestWatchStop chan struct{}
 	// jobs counts background operations so shutdown can wait
 	// for them with a bound instead of abandoning them mid-flight.
-	jobs        sync.WaitGroup
-	undoMu      sync.Mutex
-	undoRunning bool
-	undoPending map[string]editor.UndoPersistence
+	jobs sync.WaitGroup
+	// workspaceSearch is cleared on shutdown to invalidate already-queued results.
+	workspaceSearch *workspaceSearch
+	undoMu          sync.Mutex
+	undoRunning     bool
+	undoPending     map[string]editor.UndoPersistence
 }
 
 // beginLifecycle registers the editor with the liveness registry. A failure is
@@ -104,6 +106,7 @@ func (a *App) shutdownBackground() {
 	a.stopRequestWatch()
 	a.stopAutoScroll()
 	a.cancelCompletionRequest()
+	a.cancelWorkspaceSearch()
 	// Closes the inline-suggestion debouncer: its timer is stopped, a request
 	// in flight is cancelled (the HTTP call itself, not just the wait), and no
 	// later answer can be delivered.
