@@ -423,6 +423,7 @@ type App struct {
 	// lsp owns the language servers for this project; diagnostics is the latest published set
 	// per absolute path. Both nil when no server is available, which every call site tolerates.
 	lsp            *lsp.Manager
+	lspAvailable   bool
 	diagnostics    map[string][]lsp.Diagnostic
 	lspSentVersion map[string]uint64 // Buffer.Version each document was last synced at, to skip no-op syncs
 	lspWakeArmed   bool              // a trailing-edge sync wake is scheduled (lspsync.go)
@@ -1043,6 +1044,9 @@ func (a *App) Run() error {
 	a.beginLifecycle()
 	a.startRequestWatch()
 	a.startLSP()
+	if a.lsp != nil {
+		a.lspAvailable = len(a.lsp.Available()) > 0
+	}
 	if tab := a.activeTabPtr(); tab != nil {
 		a.lspDidOpen(tab.Path, tab.Buffer.String())
 	}
@@ -1054,18 +1058,7 @@ func (a *App) Run() error {
 		if ev == nil {
 			break
 		}
-		a.handleEvent(ev)
-		a.draw()
-		// syncBreakpoints runs BEFORE publishDebug: the panel's breakpoint list
-		// comes out of a.breakpoints, and publishing first would mirror a set
-		// that is one event behind the marks the user can see in the gutter.
-		a.syncBreakpoints()
-		a.publishActive()
-		a.publishDebug()
-		a.consumeOpenRequest()
-		a.consumeDebugRequest()
-		a.maybeSyncLSP()
-		a.screen.Show()
+		a.step(ev)
 	}
 	a.active.Flush() // do not lose the final position inside the debounce window
 	// 🔴 The CLEAN-EXIT half of the staleness contract, and it belongs in this
@@ -1086,6 +1079,22 @@ func (a *App) Run() error {
 		a.lsp.Stop()
 	}
 	return nil
+}
+
+// step handles one event and flushes the resulting frame.
+func (a *App) step(ev tcell.Event) {
+	a.handleEvent(ev)
+	a.consumeOpenRequest()
+	a.consumeDebugRequest()
+	a.draw()
+	// syncBreakpoints runs BEFORE publishDebug: the panel's breakpoint list
+	// comes out of a.breakpoints, and publishing first would mirror a set
+	// that is one event behind the marks the user can see in the gutter.
+	a.syncBreakpoints()
+	a.publishActive()
+	a.publishDebug()
+	a.maybeSyncLSP()
+	a.screen.Show()
 }
 
 // publishActive tells internal/state where the cursor is. Called once per event from Run rather
@@ -2393,7 +2402,6 @@ func (a *App) openFile(path string) {
 	for i, t := range a.tabs {
 		if t.Path == path {
 			a.activeTab = i
-			a.refreshTabGitState(t)
 			return
 		}
 	}
@@ -2435,7 +2443,7 @@ func (a *App) saveTabAt(idx int) bool {
 		a.flash(fmt.Sprintf("Save failed: %v", err))
 		return false
 	}
-	a.refreshGitStatus()
+	a.startGitRefresh()
 	// The blame cache is keyed by line, and a save can move every line after an
 	// edit — a stale entry would attribute the cursor's line to the wrong commit.
 	a.invalidateBlame(tab.Path)
@@ -2871,9 +2879,9 @@ func (a *App) menuSaveAndClose() {
 		a.flash(fmt.Sprintf("Save failed: %v", err))
 		return
 	}
-	a.refreshGitStatus()
 	a.flash(fmt.Sprintf("Saved %s — closed", filepath.Base(tab.Path)))
 	a.closeTab(a.activeTab)
+	a.startGitRefresh()
 }
 
 // menuClose closes the active tab via the same dirty-tab confirmation flow

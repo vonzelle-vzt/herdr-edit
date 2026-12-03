@@ -28,6 +28,7 @@ import (
 	"github.com/cloudmanic/spice-edit/internal/editor"
 	"github.com/cloudmanic/spice-edit/internal/filetree"
 	"github.com/cloudmanic/spice-edit/internal/icons"
+	"github.com/cloudmanic/spice-edit/internal/state"
 	"github.com/cloudmanic/spice-edit/internal/theme"
 )
 
@@ -2819,4 +2820,34 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// TestRequestWakeDrawsOpenRequestInOneStep checks the flushed frame and cursor after one wake.
+func TestRequestWakeDrawsOpenRequestInOneStep(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	a := newTestApp(t, root)
+	a.active = state.NewPublisher()
+	t.Cleanup(a.active.Flush)
+	path := filepath.Join(root, "handoff.txt")
+	const content = "Requested file is visible"
+	if err := os.WriteFile(path, []byte("first line\n"+content+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WriteOpenRequest(path, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+	a.step(&requestWakeEvent{when: time.Now()})
+	tab := a.activeTabPtr()
+	if tab == nil || tab.Path != path || tab.Cursor != (editor.Position{Line: 1, Col: 3}) {
+		t.Fatalf("wrong active tab or cursor after one wake: %+v", tab)
+	}
+	cells, _, _ := a.screen.(tcell.SimulationScreen).GetContents()
+	var frame strings.Builder
+	for _, cell := range cells {
+		frame.WriteString(string(cell.Runes))
+	}
+	if !strings.Contains(frame.String(), content) {
+		t.Fatal("requested file was absent from the flushed frame")
+	}
 }

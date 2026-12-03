@@ -37,7 +37,7 @@ func (a *App) lspStatusText() string {
 	if running := a.lsp.Running(); len(running) > 0 {
 		return "lsp:" + strings.Join(running, ",")
 	}
-	if avail := a.lsp.Available(); len(avail) > 0 {
+	if a.lspAvailable {
 		return "lsp?"
 	}
 	return ""

@@ -57,6 +57,7 @@ func TestLSPStatusTextInstalledNotRunning(t *testing.T) {
 	writeFakeGopls(t, root, "#!/bin/sh\nexit 0\n")
 	a := newTestApp(t, root)
 	a.lsp = lsp.NewManager(root)
+	a.lspAvailable = true
 	if got := a.lspStatusText(); got != "lsp?" {
 		t.Fatalf("installed-not-running: got %q, want %q", got, "lsp?")
 	}
@@ -129,5 +130,33 @@ func TestStatusBarShowsRunningServer(t *testing.T) {
 	statusRow := lines[len(lines)-2] // draw leaves a trailing blank line from the final \n
 	if !strings.Contains(statusRow, "gopls") {
 		t.Fatalf("status bar row %q does not mention the running server", statusRow)
+	}
+}
+
+// TestLSPStatusAvailabilityChangesOnRefresh checks that frames use the last applied probe.
+func TestLSPStatusAvailabilityChangesOnRefresh(t *testing.T) {
+	root := t.TempDir()
+	oldServers := lsp.DefaultServers
+	lsp.DefaultServers = []lsp.Server{{Name: "test", Argv: [][]string{{"herdr-test-lsp"}}}}
+	t.Cleanup(func() { lsp.DefaultServers = oldServers })
+	a := newTestApp(t, root)
+	a.startLSP()
+	bin := filepath.Join(root, "node_modules", ".bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "herdr-test-lsp"), []byte("test"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if got := a.lspStatusText(); got != "" {
+			t.Fatalf("status changed before refresh was applied: %q", got)
+		}
+	}
+	a.startGitRefresh()
+	defer a.life.jobs.Wait()
+	pumpRefresh(t, a)
+	if got := a.lspStatusText(); got != "lsp?" {
+		t.Fatalf("status after refresh: %q, want lsp?", got)
 	}
 }
