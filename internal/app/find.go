@@ -317,12 +317,14 @@ func (a *App) findToggleCase() {
 	}
 }
 
+// findToggleWord refreshes the current search after changing whether partial words can match.
 func (a *App) findToggleWord() {
 	if tab := a.activeTabPtr(); tab != nil {
 		tab.SetFindOptions(tab.FindCaseSensitive, !tab.FindWholeWord, tab.FindRegex)
 	}
 }
 
+// findToggleRegex refreshes the current search after switching how the query is interpreted.
 func (a *App) findToggleRegex() {
 	if tab := a.activeTabPtr(); tab != nil {
 		tab.SetFindOptions(tab.FindCaseSensitive, tab.FindWholeWord, !tab.FindRegex)

@@ -349,9 +349,13 @@ type DebugInstance struct {
 // debug-replies/ — one file per request id, so concurrent queries never
 // overwrite each other.
 func debugInstanceDir() string { return filepath.Join(Dir(), "debug-instances") }
+
+// debugQueryDir isolates each editor's query inbox so only the selected instance consumes a request.
 func debugQueryDir(instance string) string {
 	return filepath.Join(Dir(), "debug-queries", instance)
 }
+
+// debugReplyFile gives each request its own reply path so concurrent callers can retrieve their answers.
 func debugReplyFile(id string) string {
 	return filepath.Join(Dir(), "debug-replies", id+".json")
 }

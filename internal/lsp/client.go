@@ -75,6 +75,7 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// Error keeps the server's error code and message together for callers.
 func (e *rpcError) Error() string { return fmt.Sprintf("lsp error %d: %s", e.Code, e.Message) }
 
 // Start launches a server and completes the initialize handshake.
@@ -646,6 +647,7 @@ func (c *Client) drainStderr(r io.Reader) {
 	}
 }
 
+// log prefixes the server name so callers can identify which process reported a message.
 func (c *Client) log(msg string) {
 	if c.OnLog != nil {
 		c.OnLog(c.name + ": " + msg)

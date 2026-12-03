@@ -111,6 +111,7 @@ type debugVarsEvent struct {
 	err   string
 }
 
+// When reports when the variable page was posted.
 func (e *debugVarsEvent) When() time.Time { return e.when }
 
 // debugThreadsEvent carries the goroutine list back to the main loop.
@@ -120,6 +121,7 @@ type debugThreadsEvent struct {
 	err     string
 }
 
+// When reports when the thread list was posted.
 func (e *debugThreadsEvent) When() time.Time { return e.when }
 
 // -----------------------------------------------------------------------------

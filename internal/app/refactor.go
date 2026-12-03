@@ -43,6 +43,7 @@ type referencesEvent struct {
 	when time.Time
 }
 
+// When reports when the reference results were posted.
 func (e *referencesEvent) When() time.Time { return e.when }
 
 type renameEvent struct {
@@ -52,6 +53,7 @@ type renameEvent struct {
 	when    time.Time
 }
 
+// When reports when the rename result was posted.
 func (e *renameEvent) When() time.Time { return e.when }
 
 // menuFindReferences asks where the symbol under the cursor is used.

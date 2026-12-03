@@ -1553,6 +1553,7 @@ func (a *App) scrollMenu(delta int) {
 	}
 }
 
+// menuModalRect centers the action menu and limits its height to leave room for scrolling.
 func (a *App) menuModalRect() (x, y, w, h int) {
 	w = modalWidth
 	_, _, h = a.menuLayout()

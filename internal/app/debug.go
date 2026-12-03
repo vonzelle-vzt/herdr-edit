@@ -303,6 +303,7 @@ func (s *debugSession) invalidateStopForEvent() {
 	s.dropStopState()
 }
 
+// dropStopState discards frames and variable pages that belong to the previous pause.
 func (s *debugSession) dropStopState() {
 	s.dropVariableCache()
 	s.frames = nil
@@ -348,6 +349,7 @@ type debugEvent struct {
 	ev     dap.Event
 }
 
+// When reports when the adapter event was received.
 func (e *debugEvent) When() time.Time { return e.when }
 
 // debugStartedEvent reports the outcome of bringing a session up, with the
@@ -368,6 +370,7 @@ type debugStartedEvent struct {
 	err      error
 }
 
+// When reports when the session startup result was posted.
 func (e *debugStartedEvent) When() time.Time { return e.when }
 
 // debugRebindEvent carries the result of re-sending breakpoints to an adapter
@@ -384,6 +387,7 @@ type debugRebindEvent struct {
 	notes []string
 }
 
+// When reports when the breakpoint update was posted.
 func (e *debugRebindEvent) When() time.Time { return e.when }
 
 // debugEvalEvent carries an evaluate answer back to the main loop.
@@ -394,6 +398,7 @@ type debugEvalEvent struct {
 	err  string
 }
 
+// When reports when the evaluation result was posted.
 func (e *debugEvalEvent) When() time.Time { return e.when }
 
 // debugStoppedEvent says where the program stopped, in BUFFER coordinates.
@@ -419,6 +424,7 @@ type debugStoppedEvent struct {
 	frames []debugFrame
 }
 
+// When reports when the resolved stop location was posted.
 func (e *debugStoppedEvent) When() time.Time { return e.when }
 
 // debugLogEvent surfaces an adapter complaint on the status line.
@@ -428,6 +434,7 @@ type debugLogEvent struct {
 	msg    string
 }
 
+// When reports when the debugger log message was posted.
 func (e *debugLogEvent) When() time.Time { return e.when }
 
 // bufLineFromAdapter converts a 1-based adapter line to a 0-based buffer line.
@@ -2179,6 +2186,7 @@ func debugVizFit(res dap.EvalResult, max int) []byte {
 	return debugVizError(fmt.Errorf("evaluate result does not fit the %d-byte output cap", max), max)
 }
 
+// markOutputTruncated records the output limit once while preserving the other reasons a result was shortened.
 func markOutputTruncated(res *dap.EvalResult) {
 	res.Truncated = true
 	for _, r := range res.TruncatedBy {
@@ -2189,6 +2197,7 @@ func markOutputTruncated(res *dap.EvalResult) {
 	res.TruncatedBy = append(append([]string(nil), res.TruncatedBy...), "output")
 }
 
+// evalBFS orders parents before children so a size-limited result can retain a connected prefix.
 func evalBFS(root *dap.EvalNode) []*dap.EvalNode {
 	if root == nil {
 		return nil

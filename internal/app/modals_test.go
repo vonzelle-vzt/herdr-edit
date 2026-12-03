@@ -83,6 +83,7 @@ func TestConfirmInfoLineStyle_ColorsDiffLines(t *testing.T) {
 	}
 }
 
+// TestConfirmInfoScroll_ClampsToViewport checks both scroll bounds against the visible body height.
 func TestConfirmInfoScroll_ClampsToViewport(t *testing.T) {
 	a := newTestApp(t, t.TempDir())
 	a.width = 100

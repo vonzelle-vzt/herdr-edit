@@ -38,6 +38,7 @@ type symbolsEvent struct {
 	when time.Time
 }
 
+// When reports when the document symbols were posted.
 func (e *symbolsEvent) When() time.Time { return e.when }
 
 type codeActionsEvent struct {
@@ -45,6 +46,7 @@ type codeActionsEvent struct {
 	when    time.Time
 }
 
+// When reports when the code actions were posted.
 func (e *codeActionsEvent) When() time.Time { return e.when }
 
 // workspaceSymbolsEvent delivers a workspace/symbol answer, like symbolsEvent
@@ -54,6 +56,7 @@ type workspaceSymbolsEvent struct {
 	when time.Time
 }
 
+// When reports when the workspace symbols were posted.
 func (e *workspaceSymbolsEvent) When() time.Time { return e.when }
 
 // menuOutline asks for the file's symbols. Bound to Esc i.
