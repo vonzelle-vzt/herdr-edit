@@ -48,6 +48,7 @@ archives:
         formats: [zip]
     files:
       - LICENSE*
+      - NOTICE
       - README*
 
 checksum:
@@ -106,5 +107,8 @@ brews:
       email: 41898282+github-actions[bot]@users.noreply.github.com
     install: |
       bin.install "herdr-edit"
+      pkgshare.install "LICENSE", "NOTICE"
     test: |
       assert_path_exists bin/"herdr-edit"
+      assert_path_exists pkgshare/"LICENSE"
+      assert_path_exists pkgshare/"NOTICE"
